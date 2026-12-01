@@ -46,6 +46,76 @@ struct FakeTrasher: Trasher {
         #expect(c.undoLast() == ["没有可以撤销的操作（清理命令和直接删除的放不回去）"])
     }
 
+    @Test func 一批里两个废纸篓条目共享硬链接_只计一份() throws {
+        let first = t.file("home/Downloads/a.bin", bytes: 65_536)
+        let second = t.url.appendingPathComponent("home/Downloads/b.bin")
+        try FileManager.default.linkItem(at: first, to: second)
+        let expected = allocatedSize(first)
+        let batch = cleaner().clean([f("Downloads/a.bin", .trash), f("Downloads/b.bin", .trash)])
+        #expect(batch.items.allSatisfy { $0.outcome == .done })
+        #expect(batch.trashedBytes == expected)
+    }
+
+    @Test func 第一项移废纸篓失败_后续成功移动硬链接仍计入() throws {
+        let first = t.file("home/Downloads/a.bin", bytes: 65_536)
+        let second = t.url.appendingPathComponent("home/Downloads/b.bin")
+        try FileManager.default.linkItem(at: first, to: second)
+        let expected = allocatedSize(first)
+        final class FailFirstTrasher: Trasher {
+            let inner: FakeTrasher
+            var calls = 0
+            init(dir: URL) { inner = FakeTrasher(dir: dir) }
+            func trash(_ url: URL) throws -> URL {
+                calls += 1
+                if calls == 1 { throw CocoaError(.fileWriteUnknown) }
+                return try inner.trash(url)
+            }
+        }
+        let c = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: FakeRunner(),
+                        trasher: FailFirstTrasher(dir: trash), log: .standard(home: home))
+        let batch = c.clean([f("Downloads/a.bin", .trash), f("Downloads/b.bin", .trash)])
+
+        #expect(batch.items[0].outcome == .failed)
+        #expect(batch.items[1].outcome == .done)
+        #expect(batch.items[1].trashedBytes == expected)
+    }
+
+    @Test func 一批里两个直接删除条目共享硬链接_只计一份() throws {
+        let first = t.file("home/Library/Caches/remove-a/shared.bin", bytes: 65_536)
+        let secondDir = t.dir("home/Library/Caches/remove-b")
+        try FileManager.default.linkItem(at: first, to: secondDir.appendingPathComponent("shared.bin"))
+        let paths = ["Library/Caches/remove-a", "Library/Caches/remove-b"]
+        let place = Place("测试", "可再生目录", paths, risk: .confirm, cleanup: .remove, detail: "测试")
+        let guardrail = SafetyGuard(home: home, workRoot: work, places: [place])
+        let c = Cleaner(safety: guardrail, runner: FakeRunner(), trasher: FakeTrasher(dir: trash),
+                        log: .standard(home: home))
+        func remove(_ path: String) -> Finding {
+            Finding(area: .hidden, category: place.category, title: path, detail: "",
+                    paths: [home.appendingPathComponent(path).path], bytes: 1, risk: .confirm,
+                    suggested: false, cleanup: .remove)
+        }
+        let expected = allocatedSize(home.appendingPathComponent(paths[0]))
+            + allocatedSize(secondDir) - allocatedSize(secondDir.appendingPathComponent("shared.bin"))
+        let batch = c.clean(paths.map(remove))
+        #expect(batch.items.allSatisfy { $0.outcome == .done }, "\(batch.items.map(\.message))")
+        #expect(batch.freedBytes == expected)
+    }
+
+    @Test func 清理批次记录可用空间_旧记录没有新字段也能解码() throws {
+        t.file("home/Downloads/a.bin")
+        var readings: [Int64?] = [120_000, 150_000]
+        let c = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: FakeRunner(),
+                        trasher: FakeTrasher(dir: trash), log: .standard(home: home),
+                        availableSpace: { _ in readings.removeFirst() })
+        let batch = c.clean([f("Downloads/a.bin", .trash)])
+        #expect(batch.availableBefore == 120_000)
+        #expect(batch.availableAfter == 150_000)
+
+        let legacy = #"{"id":"legacy","at":0,"items":[],"undone":false}"#
+        let decoded = try JSONDecoder().decode(Batch.self, from: Data(legacy.utf8))
+        #expect(decoded.availableBefore == nil && decoded.availableAfter == nil)
+    }
+
     @Test func 原位置又有同名文件时不覆盖() {
         t.file("home/Downloads/a.zip")
         let c = cleaner()

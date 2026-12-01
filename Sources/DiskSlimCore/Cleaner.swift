@@ -52,6 +52,9 @@ public struct Batch: Codable {
     /// 还在清（每清完一项落一次盘）。清完后去掉；一直为 true 说明那次清理中途断了（崩溃、被强退、断电），
     /// 已经移走的照样记着、能撤销
     public var unfinished: Bool? = nil
+    /// 清理开始前、结束后的卷可用空间；旧记录没有这两个字段时按 nil 解码。
+    public var availableBefore: Int64? = nil
+    public var availableAfter: Int64? = nil
 
     public var trashedBytes: Int64 { items.reduce(0) { $0 + $1.trashedBytes } }
     public var freedBytes: Int64 { items.reduce(0) { $0 + $1.freedBytes } }
@@ -113,20 +116,23 @@ public struct Cleaner {
     let runner: CommandRunner
     let trasher: Trasher
     let log: OperationLog
-    let sizeOf: (URL) -> Int64
+    let newMeter: () -> SizeMeter
+    let availableSpace: (URL) -> Int64?
     /// 执行前按规则再判一次（扫描和清理之间可能过了很久）；返回不清的原因，nil 表示照常清
     let recheck: (Finding) -> String?
     /// 沙盒自测时关掉：清理命令作用在真实电脑上，不受 --home 影响
     let allowCommands: Bool
 
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
-                log: OperationLog, sizeOf: @escaping (URL) -> Int64 = allocatedSize,
+                log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
+                availableSpace: @escaping (URL) -> Int64? = { diskStatus(of: $0)?.availableBytes },
                 recheck: @escaping (Finding) -> String? = { _ in nil }, allowCommands: Bool = true) {
         self.safety = safety
         self.runner = runner
         self.trasher = trasher
         self.log = log
-        self.sizeOf = sizeOf
+        self.newMeter = newMeter
+        self.availableSpace = availableSpace
         self.recheck = recheck
         self.allowCommands = allowCommands
     }
@@ -143,12 +149,15 @@ public struct Cleaner {
             return Batch(id: UUID().uuidString, at: now, items: items, undone: false, restored: [],
                          note: "操作记录 \(log.url.lastPathComponent) 在但读不了（权限或读错误），这次没有清理任何东西")
         }
+        let availableBefore = availableSpace(safety.home)
         clearStaging()
         let processes = runner.run(["ps", "-axo", "command"], cwd: nil).output
         let openPaths = findings.contains { $0.cleanup == .remove } ? WorktreeScanner.openPaths(runner) : []
+        let meter = newMeter()
         // 逐项落盘：先记一条「进行中」，每清完一项写一次，最后去掉「进行中」。
         // 中途崩溃、被强退、断电时，已经移到废纸篓的也记着、能撤销。每次都在锁里重读再替换，不覆盖别的进程同时写的记录。
-        var batch = Batch(id: UUID().uuidString, at: now, items: [], undone: false, restored: [], note: nil, unfinished: true)
+        var batch = Batch(id: UUID().uuidString, at: now, items: [], undone: false, restored: [], note: nil, unfinished: true,
+                          availableBefore: availableBefore)
         var saveError: Error?
         /// 最近一次成功落盘时记下了几项（nil：一次都没写成）
         var savedItems: Int?
@@ -157,10 +166,11 @@ public struct Cleaner {
         }
         persist()
         for f in findings {
-            batch.items.append(clean(f, processes: processes, openPaths: openPaths))
+            batch.items.append(clean(f, processes: processes, openPaths: openPaths, meter: meter))
             persist()
         }
         batch.unfinished = nil
+        batch.availableAfter = availableSpace(safety.home)
         persist()
         var notes: [String] = []
         if let backup { notes.append("原来的操作记录读不出来，已另存为 \(backup.lastPathComponent)") }
@@ -198,7 +208,7 @@ public struct Cleaner {
         }
     }
 
-    private func clean(_ f: Finding, processes: String, openPaths: [String]) -> ItemResult {
+    private func clean(_ f: Finding, processes: String, openPaths: [String], meter: SizeMeter) -> ItemResult {
         func result(_ outcome: Outcome, _ message: String, trashedBytes: Int64 = 0, freedBytes: Int64 = 0,
                     trashed: [String: String] = [:]) -> ItemResult {
             ItemResult(title: f.title, paths: f.paths, cleanup: f.cleanup, outcome: outcome, message: message,
@@ -219,10 +229,11 @@ public struct Cleaner {
         case .trash:
             var moved: [String: String] = [:], bytes: Int64 = 0, errors: [String] = []
             for u in urls where fm.fileExists(atPath: u.path) {
-                let size = sizeOf(u)
+                let measurement = meter.measure(u)
                 do {
                     moved[u.path] = try trasher.trash(u).path
-                    bytes += size
+                    meter.confirm(measurement)
+                    bytes += measurement.bytes
                 } catch {
                     errors.append(u.lastPathComponent)
                 }
@@ -242,11 +253,11 @@ public struct Cleaner {
             if busy { return result(.skipped, "有程序正在使用，这次先不删") }
             var bytes: Int64 = 0
             for u in existing {
-                let size = sizeOf(u)
                 // 拿住 cargo 的锁再挪走：这期间开始的编译会等一下，不会往里写；拿不到就是正在编译
                 guard let locks = WorktreeScanner.holdCargoLocks(u) else {
                     return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
                 }
+                let measurement = meter.measure(u)
                 // 只用 rename(2)：同卷瞬间完成；跨卷（EXDEV）或暂存目录不可用时不复制，改为持锁原地删
                 let staged = staging.appendingPathComponent(UUID().uuidString)
                 let moved = stagingUsable
@@ -257,7 +268,8 @@ public struct Cleaner {
                 defer { if !moved { WorktreeScanner.release(locks) } }
                 do {
                     try fm.removeItem(at: moved ? staged : u)
-                    bytes += size
+                    meter.confirm(measurement)
+                    bytes += measurement.bytes
                 } catch {
                     let left = moved ? "（已挪进 \(staging.path)，下次清理时再补删）" : ""
                     return result(.failed, "删除失败：\(u.lastPathComponent)\(left)", freedBytes: bytes)
@@ -267,9 +279,11 @@ public struct Cleaner {
 
         case .command(let args):
             if !allowCommands { return result(.skipped, "沙盒模式不运行清理命令（它会作用在真实电脑上）") }
-            let before = urls.reduce(Int64(0)) { $0 + sizeOf($1) }
+            let beforeMeter = newMeter()
+            let before = urls.reduce(Int64(0)) { $0 + beforeMeter.size($1) }
             let r = runner.run(args, cwd: nil)
-            let after = urls.reduce(Int64(0)) { $0 + (fm.fileExists(atPath: $1.path) ? sizeOf($1) : 0) }
+            let afterMeter = newMeter()
+            let after = urls.reduce(Int64(0)) { $0 + (fm.fileExists(atPath: $1.path) ? afterMeter.size($1) : 0) }
             if r.status == 127 { return result(.skipped, "没装 \(args[0])，跳过") }
             if r.status == 124 { return result(.failed, "`\(args.joined(separator: " "))` 超时，已停止", freedBytes: max(0, before - after)) }
             if r.status != 0 { return result(.failed, "`\(args.joined(separator: " "))` 退出码 \(r.status)", freedBytes: max(0, before - after)) }

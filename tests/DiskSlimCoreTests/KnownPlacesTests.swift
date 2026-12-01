@@ -162,6 +162,20 @@ import Testing
         #expect(codex?.risk == .readOnly)
     }
 
+    @Test func 一个条目的多个路径共享硬链接时Finding大小去重() throws {
+        let t = TempDir()
+        let shared = t.file("one/shared.bin", bytes: 65_536)
+        t.file("one/only-one.bin", bytes: 32_768)
+        let second = t.dir("two")
+        try FileManager.default.linkItem(at: shared, to: second.appendingPathComponent("shared.bin"))
+        t.file("two/only-two.bin", bytes: 49_152)
+        let place = Place("测试", "多路径", ["one", "two"], risk: .readOnly, detail: "测试")
+        let finding = try #require(KnownPlacesScanner(home: t.url, places: [place], minBytes: 0).scan().first)
+        let expected = allocatedSize(t.url.appendingPathComponent("one"))
+            + allocatedSize(second) - allocatedSize(shared)
+        #expect(finding.bytes == expected)
+    }
+
     @Test func 只展示的项永远不勾选也没有清理方式() {
         // 已知位置表里的只展示项
         for p in KnownPlaces.all where p.risk == .readOnly {
