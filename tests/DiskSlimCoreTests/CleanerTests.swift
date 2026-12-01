@@ -56,6 +56,30 @@ struct FakeTrasher: Trasher {
         #expect(batch.trashedBytes == expected)
     }
 
+    @Test func 第一项移废纸篓失败_后续成功移动硬链接仍计入() throws {
+        let first = t.file("home/Downloads/a.bin", bytes: 65_536)
+        let second = t.url.appendingPathComponent("home/Downloads/b.bin")
+        try FileManager.default.linkItem(at: first, to: second)
+        let expected = allocatedSize(first)
+        final class FailFirstTrasher: Trasher {
+            let inner: FakeTrasher
+            var calls = 0
+            init(dir: URL) { inner = FakeTrasher(dir: dir) }
+            func trash(_ url: URL) throws -> URL {
+                calls += 1
+                if calls == 1 { throw CocoaError(.fileWriteUnknown) }
+                return try inner.trash(url)
+            }
+        }
+        let c = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: FakeRunner(),
+                        trasher: FailFirstTrasher(dir: trash), log: .standard(home: home))
+        let batch = c.clean([f("Downloads/a.bin", .trash), f("Downloads/b.bin", .trash)])
+
+        #expect(batch.items[0].outcome == .failed)
+        #expect(batch.items[1].outcome == .done)
+        #expect(batch.items[1].trashedBytes == expected)
+    }
+
     @Test func 一批里两个直接删除条目共享硬链接_只计一份() throws {
         let first = t.file("home/Library/Caches/remove-a/shared.bin", bytes: 65_536)
         let secondDir = t.dir("home/Library/Caches/remove-b")

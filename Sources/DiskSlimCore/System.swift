@@ -41,6 +41,11 @@ struct FileID: Hashable {
     let ino: ino_t
 }
 
+struct SizeMeasurement {
+    let bytes: Int64
+    let fileIDs: Set<FileID>
+}
+
 /// 可复用的大小量具：同一把量具量过的硬链接只计一次。
 public final class SizeMeter {
     private var seen = Set<FileID>()
@@ -48,7 +53,21 @@ public final class SizeMeter {
     public init() {}
 
     /// 量一个路径，只计这把量具之前没见过的 inode。读不了的部分按 0 算。
-    public func size(_ url: URL) -> Int64 { measure(url, seen: &seen, onError: {}) }
+    public func size(_ url: URL) -> Int64 {
+        let result = measure(url)
+        confirm(result)
+        return result.bytes
+    }
+
+    /// 先测量但不记入量具；清理确认成功后再调用 `confirm`。
+    func measure(_ url: URL) -> SizeMeasurement {
+        var fileIDs = Set<FileID>()
+        let bytes = measureSize(url, seen: seen, pending: &fileIDs, onError: {})
+        return SizeMeasurement(bytes: bytes, fileIDs: fileIDs)
+    }
+
+    /// 确认这次测量的硬链接 inode 已计入批次。
+    func confirm(_ measurement: SizeMeasurement) { seen.formUnion(measurement.fileIDs) }
 }
 
 /// 文件或目录实际占用的磁盘空间（目录递归累加，不跟随符号链接，硬链接按 (设备, inode) 去重）。读不了的部分按 0 算。
@@ -61,7 +80,7 @@ public func allocatedSize(_ urls: [URL]) -> Int64 {
 }
 
 /// 同上，出错时调 `onError`
-private func measure(_ url: URL, seen: inout Set<FileID>, onError: () -> Void) -> Int64 {
+private func measureSize(_ url: URL, seen: Set<FileID>, pending: inout Set<FileID>, onError: () -> Void) -> Int64 {
     var st = stat()
     let ok = url.withUnsafeFileSystemRepresentation { rep -> Bool in
         guard let rep else { return false }
@@ -69,7 +88,7 @@ private func measure(_ url: URL, seen: inout Set<FileID>, onError: () -> Void) -
     }
     guard ok else { onError(); return 0 }
     if (st.st_mode & S_IFMT) != S_IFDIR {
-        if let bytes = allocatedSize(of: st, seen: &seen) { return bytes }
+        if let bytes = allocatedSize(of: st, seen: seen, pending: &pending) { return bytes }
         return 0
     }
     var failed = false
@@ -94,7 +113,7 @@ private func measure(_ url: URL, seen: inout Set<FileID>, onError: () -> Void) -
             default:
                 guard let sp = entry.pointee.fts_statp else { failed = true; continue }
                 let s = sp.pointee
-                if let bytes = allocatedSize(of: s, seen: &seen) { total += bytes }
+                if let bytes = allocatedSize(of: s, seen: seen, pending: &pending) { total += bytes }
             }
         }
         return true
@@ -104,21 +123,21 @@ private func measure(_ url: URL, seen: inout Set<FileID>, onError: () -> Void) -
 }
 
 /// 目录项本身始终计入；非目录项一律先查去重表，只有 nlink > 1 才写入。
-private func allocatedSize(of stat: stat, seen: inout Set<FileID>) -> Int64? {
+private func allocatedSize(of stat: stat, seen: Set<FileID>, pending: inout Set<FileID>) -> Int64? {
     if (stat.st_mode & S_IFMT) == S_IFDIR {
         return Int64(max(0, stat.st_blocks)) * 512
     }
     let id = FileID(dev: stat.st_dev, ino: stat.st_ino)
-    if seen.contains(id) { return nil }
-    if stat.st_nlink > 1 { seen.insert(id) }
+    if seen.contains(id) || pending.contains(id) { return nil }
+    if stat.st_nlink > 1 { pending.insert(id) }
     return Int64(max(0, stat.st_blocks)) * 512
 }
 
 /// 同上，但有任何一处读不了（没权限、读出错）就返回 nil：每日记录用，免得把「没量到」记成 0
 public func allocatedSizeIfReadable(_ url: URL) -> Int64? {
     var failed = false
-    var seen = Set<FileID>()
-    let size = measure(url, seen: &seen) { failed = true }
+    var pending = Set<FileID>()
+    let size = measureSize(url, seen: [], pending: &pending) { failed = true }
     return failed ? nil : size
 }
 

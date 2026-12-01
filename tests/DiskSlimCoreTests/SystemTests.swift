@@ -112,6 +112,19 @@ import Testing
         #expect(allocatedSize([a, b]) == allocatedSize(a))
     }
 
+    @Test func 测量但未确认_另一个名字仍计入() throws {
+        let t = TempDir()
+        let first = t.file("first.bin", bytes: 65_536)
+        let second = t.url.appendingPathComponent("second.bin")
+        try fm.linkItem(at: first, to: second)
+        let expected = allocatedSize(first)
+        let meter = SizeMeter()
+
+        let pending = meter.measure(first)
+        #expect(pending.bytes == expected)
+        #expect(meter.size(second) == expected)
+    }
+
     @Test func 先量后删硬链接名_剩下名字的nlink变成1也不重复() throws {
         let t = TempDir()
         let a = t.dir("a")
