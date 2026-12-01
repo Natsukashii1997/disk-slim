@@ -140,7 +140,7 @@ public struct KnownPlacesScanner {
     let places: [Place]
     /// 小于这个大小的不列出，免得一堆几 MB 的噪音
     let minBytes: Int64
-    let sizeOf: (URL) -> Int64
+    let sizeOf: ([URL]) -> Int64
     let now: Date
     /// 一个目录最近一次变动：它和往下两层里最新的修改时间（认备份的先后）
     let modifiedAt: (URL) -> Date?
@@ -148,7 +148,7 @@ public struct KnownPlacesScanner {
     let useOf: (URL) -> Date?
 
     public init(home: URL, places: [Place] = KnownPlaces.all, minBytes: Int64 = 50 * 1_048_576,
-                sizeOf: @escaping (URL) -> Int64 = allocatedSize, now: Date = Date(),
+                sizeOf: @escaping ([URL]) -> Int64 = allocatedSize, now: Date = Date(),
                 modifiedAt: @escaping (URL) -> Date? = { latestModification($0) },
                 useOf: @escaping (URL) -> Date? = { latestModification($0, depth: 3) }) {
         self.home = home
@@ -173,7 +173,7 @@ public struct KnownPlacesScanner {
                 let children = urls.flatMap {
                     ((try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
                 }.sorted { $0.lastPathComponent > $1.lastPathComponent }
-                    .map { (url: $0, bytes: sizeOf($0), at: modifiedAt($0)) }.filter { $0.bytes >= minBytes }
+                    .map { (url: $0, bytes: sizeOf([$0]), at: modifiedAt($0)) }.filter { $0.bytes >= minBytes }
                 // 最新一份按修改时间认（名字前缀各不相同，按名字排不出先后）
                 let newest = children.max { ($0.at ?? .distantPast) < ($1.at ?? .distantPast) }?.url
                 for child in children {
@@ -194,7 +194,7 @@ public struct KnownPlacesScanner {
                                          suggested: suggested, cleanup: place.cleanup))
                 }
             } else {
-                let bytes = urls.reduce(Int64(0)) { $0 + sizeOf($1) }
+                let bytes = sizeOf(urls)
                 if bytes < minBytes { continue }
                 var detail = place.detail, used: Date?
                 if place.trackUse {

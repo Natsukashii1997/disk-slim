@@ -41,11 +41,27 @@ struct FileID: Hashable {
     let ino: ino_t
 }
 
+/// 可复用的大小量具：同一把量具量过的硬链接只计一次。
+public final class SizeMeter {
+    private var seen = Set<FileID>()
+
+    public init() {}
+
+    /// 量一个路径，只计这把量具之前没见过的 inode。读不了的部分按 0 算。
+    public func size(_ url: URL) -> Int64 { measure(url, seen: &seen, onError: {}) }
+}
+
 /// 文件或目录实际占用的磁盘空间（目录递归累加，不跟随符号链接，硬链接按 (设备, inode) 去重）。读不了的部分按 0 算。
-public func allocatedSize(_ url: URL) -> Int64 { measure(url, onError: {}) }
+public func allocatedSize(_ url: URL) -> Int64 { SizeMeter().size(url) }
+
+/// 多个路径合起来的实际占用空间，共用一份硬链接去重表。
+public func allocatedSize(_ urls: [URL]) -> Int64 {
+    let meter = SizeMeter()
+    return urls.reduce(Int64(0)) { $0 + meter.size($1) }
+}
 
 /// 同上，出错时调 `onError`
-private func measure(_ url: URL, onError: () -> Void) -> Int64 {
+private func measure(_ url: URL, seen: inout Set<FileID>, onError: () -> Void) -> Int64 {
     var st = stat()
     let ok = url.withUnsafeFileSystemRepresentation { rep -> Bool in
         guard let rep else { return false }
@@ -53,11 +69,11 @@ private func measure(_ url: URL, onError: () -> Void) -> Int64 {
     }
     guard ok else { onError(); return 0 }
     if (st.st_mode & S_IFMT) != S_IFDIR {
-        return Int64(max(0, st.st_blocks)) * 512
+        if let bytes = allocatedSize(of: st, seen: &seen) { return bytes }
+        return 0
     }
     var failed = false
     var total: Int64 = 0
-    var seen = Set<FileID>()
     let opened = url.withUnsafeFileSystemRepresentation { rep -> Bool in
         guard let rep else { return false }
         var paths: [UnsafeMutablePointer<CChar>?] = [UnsafeMutablePointer(mutating: rep), nil]
@@ -78,11 +94,7 @@ private func measure(_ url: URL, onError: () -> Void) -> Int64 {
             default:
                 guard let sp = entry.pointee.fts_statp else { failed = true; continue }
                 let s = sp.pointee
-                // 只有硬链接数 > 1 的非目录项才可能重复，避免把普通文件塞进 Set（与 du 同口径）
-                if info != FTS_DP && s.st_nlink > 1 {
-                    if !seen.insert(FileID(dev: s.st_dev, ino: s.st_ino)).inserted { continue }
-                }
-                total += Int64(max(0, s.st_blocks)) * 512
+                if let bytes = allocatedSize(of: s, seen: &seen) { total += bytes }
             }
         }
         return true
@@ -91,10 +103,22 @@ private func measure(_ url: URL, onError: () -> Void) -> Int64 {
     return total
 }
 
+/// 目录项本身始终计入；非目录项一律先查去重表，只有 nlink > 1 才写入。
+private func allocatedSize(of stat: stat, seen: inout Set<FileID>) -> Int64? {
+    if (stat.st_mode & S_IFMT) == S_IFDIR {
+        return Int64(max(0, stat.st_blocks)) * 512
+    }
+    let id = FileID(dev: stat.st_dev, ino: stat.st_ino)
+    if seen.contains(id) { return nil }
+    if stat.st_nlink > 1 { seen.insert(id) }
+    return Int64(max(0, stat.st_blocks)) * 512
+}
+
 /// 同上，但有任何一处读不了（没权限、读出错）就返回 nil：每日记录用，免得把「没量到」记成 0
 public func allocatedSizeIfReadable(_ url: URL) -> Int64? {
     var failed = false
-    let size = measure(url) { failed = true }
+    var seen = Set<FileID>()
+    let size = measure(url, seen: &seen) { failed = true }
     return failed ? nil : size
 }
 

@@ -77,6 +77,54 @@ import Testing
         #expect(allocatedSize(t.url) == one)
     }
 
+    @Test func 多个目录共享硬链接_合计去重并与du一致() throws {
+        let t = TempDir()
+        let shared = t.file("a/shared.bin", bytes: 65_536)
+        t.file("a/only-a.bin", bytes: 32_768)
+        let b = t.dir("b")
+        try fm.linkItem(at: shared, to: b.appendingPathComponent("shared.bin"))
+        t.file("b/only-b.bin", bytes: 49_152)
+        let a = t.url.appendingPathComponent("a")
+        let sharedBytes = allocatedSize(shared)
+        let expected = allocatedSize(a) + allocatedSize(b) - sharedBytes
+
+        #expect(allocatedSize([a, b]) == expected)
+        let du = Process()
+        du.executableURL = URL(fileURLWithPath: "/usr/bin/du")
+        du.arguments = ["-sk", a.path, b.path]
+        let output = Pipe()
+        du.standardOutput = output
+        du.standardError = FileHandle.nullDevice
+        do { try du.run() } catch { return }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        du.waitUntilExit()
+        let rows = String(decoding: data, as: UTF8.self).split(separator: "\n")
+        let duBytes = rows.compactMap { Int64($0.split(whereSeparator: \.isWhitespace).first ?? "") }.reduce(0, +) * 1024
+        #expect(du.terminationStatus == 0)
+        #expect(duBytes == expected)
+    }
+
+    @Test func 两个根路径是同一inode_只算一份() throws {
+        let t = TempDir()
+        let a = t.file("a.bin", bytes: 65_536)
+        let b = t.url.appendingPathComponent("b.bin")
+        try fm.linkItem(at: a, to: b)
+        #expect(allocatedSize([a, b]) == allocatedSize(a))
+    }
+
+    @Test func 先量后删硬链接名_剩下名字的nlink变成1也不重复() throws {
+        let t = TempDir()
+        let a = t.dir("a")
+        let shared = t.file("a/shared.bin", bytes: 65_536)
+        let b = t.dir("b")
+        try fm.linkItem(at: shared, to: b.appendingPathComponent("shared.bin"))
+        let meter = SizeMeter()
+        let first = meter.size(a)
+        try fm.removeItem(at: shared)
+        #expect(meter.size(b) == allocatedSize(b) - allocatedSize(b.appendingPathComponent("shared.bin")))
+        #expect(first > 0)
+    }
+
     @Test func 单个文件_空目录_不存在路径() {
         let t = TempDir()
         let f = t.file("single.bin", bytes: 40_960)

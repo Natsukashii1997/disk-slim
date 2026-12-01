@@ -96,6 +96,11 @@ case "clean":
     print("")
     for r in batch.items { print("  [\(r.outcome == .done ? "完成" : r.outcome == .skipped ? "跳过" : "失败")] \(r.title) — \(r.message)") }
     print("\n移到废纸篓 \(formatBytes(batch.trashedBytes))（清空废纸篓后才真正释放），已释放 \(formatBytes(batch.freedBytes))。")
+    if let before = batch.availableBefore, let after = batch.availableAfter {
+        let difference = after - before
+        let change = difference >= 0 ? "多了 \(formatBytes(difference))" : "少了 \(formatBytes(-difference))"
+        print("可用空间：清理前 \(formatBytes(before)) → 清理后 \(formatBytes(after))（\(change)）")
+    }
     if let note = batch.note { print("注意：\(note)") }
     else { print("后悔了可以运行 diskslim undo，把这次移到废纸篓的东西放回原处。") }
 
