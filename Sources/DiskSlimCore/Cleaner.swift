@@ -152,8 +152,8 @@ public struct Cleaner {
         let availableBefore = availableSpace(safety.home)
         clearStaging()
         let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-        // 超时、起不来：不知道谁在跑，凡是要看有没有人在用的都跳过（L-19）
-        let processes = ps.status == 124 || ps.status == 127 ? nil : ps.output
+        // 没查成：不知道谁在跑，凡是要看有没有人在用的都跳过（L-19）
+        let processes = ps.status == 0 ? ps.output : nil
         let meter = newMeter()
         // 逐项落盘：先记一条「进行中」，每清完一项写一次，最后去掉「进行中」。
         // 中途崩溃、被强退、断电时，已经移到废纸篓的也记着、能撤销。每次都在锁里重读再替换，不覆盖别的进程同时写的记录。
@@ -167,6 +167,13 @@ public struct Cleaner {
         }
         persist()
         for f in findings {
+            // 删了找不回的：动手前先记下要删哪些，中途崩了也看得出删过什么
+            if f.irreplaceable {
+                batch.items.append(ItemResult(title: f.title, paths: f.paths, cleanup: f.cleanup, outcome: .failed,
+                                              message: "开始删了，没删完就断了", trashedBytes: 0, freedBytes: 0, trashed: [:]))
+                persist()
+                batch.items.removeLast()
+            }
             batch.items.append(clean(f, processes: processes, meter: meter))
             persist()
         }
@@ -205,7 +212,7 @@ public struct Cleaner {
         for name in (try? fm.contentsOfDirectory(atPath: staging.path)) ?? [] where UUID(uuidString: name) != nil {
             let u = staging.appendingPathComponent(name)
             let mtime = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate] as? Date) ?? now
-            if now.timeIntervalSince(mtime) >= 3600 { try? fm.removeItem(at: u) }
+            if now.timeIntervalSince(mtime) >= 3600 { try? removeEvenReadOnly(u) }
         }
     }
 
@@ -304,9 +311,12 @@ public struct Cleaner {
         var freed: Int64 = 0, done = 0, failed = 0, streak = 0
         for path in f.paths {
             guard FileManager.default.fileExists(atPath: path), let id = CodexSubtasks.id(of: path, home: safety.home) else { continue }
+            // 一批要删几分钟，每份删之前重查一遍：这期间被重新打开的、成了别人上级的不删
+            guard CodexSubtasks.eligible(home: safety.home, runner: runner, now: Date()).contains(where: { $0.path == path }) else { continue }
             let bytes = newMeter().size(URL(fileURLWithPath: path))
-            let r = runner.run(args + [id], cwd: nil)
-            if r.status == 0, !FileManager.default.fileExists(atPath: path) {
+            _ = runner.run(args + [id], cwd: nil)
+            // 以文件还在不在为准：命令超时、报错但其实删掉了的，要照实算删了
+            if !FileManager.default.fileExists(atPath: path) {
                 freed += bytes
                 done += 1
                 streak = 0
@@ -317,7 +327,7 @@ public struct Cleaner {
             }
         }
         if failed > 0 { return result(.failed, "删了 \(done) 份，\(failed) 份没删成\(streak >= 3 ? "，已停下" : "")", freed) }
-        return done == 0 ? result(.skipped, "已经不在了", 0) : result(.done, "已删除 \(done) 份子任务记录（不能撤销）", freed)
+        return done == 0 ? result(.skipped, "已经不在了，或又在用了", 0) : result(.done, "已删除 \(done) 份子任务记录（不能撤销）", freed)
     }
 
     /// 里面有只读目录时（旧的发布版本常这样设）先给目录加上写权限再删。只动要删的这棵树里的真目录，不跟着链接走

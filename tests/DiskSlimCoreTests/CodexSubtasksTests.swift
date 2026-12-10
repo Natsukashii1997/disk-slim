@@ -36,6 +36,7 @@ import Testing
         func run(_ a: [String], cwd: URL?) -> (status: Int32, output: String) {
             if a.first == "/usr/bin/sqlite3" { return ProcessRunner().run(a, cwd: cwd) }
             if a.starts(with: CodexSubtasks.command) { deletes.append(a[3]); return (onDelete(a[3]), "") }
+            if a.first == "/usr/sbin/lsof" { return (0, "n/usr/bin/login\n") }
             return (0, "/x\n")
         }
     }

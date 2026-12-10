@@ -1163,7 +1163,7 @@ struct AlertsPage: View {
             }
             Scroller(inset: 0) {
                 info("可用低于 60 GB 变橙、低于 30 GB 变红", free)
-                toggle(\.lowSpace, s.lowSpace, "可用低于 30 GB 时发通知", "一天最多一次")
+                toggle(\.lowSpace, s.lowSpace, "可用低于 30 GB 时发通知", "一天一次；当天又掉到 10 GB 以下再催一次")
                 toggle(\.growth, s.growth, "某个位置一天涨超过 10 GB 时发通知", "比如某个项目一天多开了几个 worktree")
                 toggle(\.weekly, s.weekly, "每周五 18:00 发周报", "有待决定的事才发；那时没开着应用，之后打开会补发")
                 toggle(\.autoClean, s.autoClean, "自动清理缓存和构建产物",

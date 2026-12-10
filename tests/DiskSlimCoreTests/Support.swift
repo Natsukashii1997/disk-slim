@@ -50,6 +50,9 @@ final class FakeRunner: CommandRunner {
     }
     func run(_ args: [String], cwd: URL?) -> (status: Int32, output: String) {
         for r in replies where r.match(args, cwd) { return (r.status, r.output) }
+        // 没配时当作查到了、没人在用；要测「查不到」就明确配一个失败的
+        if args.first == "ps" { return (0, "login\n") }
+        if args.first == "/usr/sbin/lsof" { return (0, "n/usr/bin/login\n") }
         return (1, "")
     }
 }

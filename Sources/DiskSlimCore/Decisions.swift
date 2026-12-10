@@ -36,7 +36,11 @@ public struct Decisions: Codable, Equatable {
     }
 
     public mutating func keep(_ card: WeeklyCard, now: Date) {
-        for f in card.findings { kept[f.pathKey] = Kept(at: now, bytes: f.bytes); snoozed[f.pathKey] = nil; snoozed[f.id] = nil }
+        for f in card.findings {
+            kept[f.pathKey] = Kept(at: now, bytes: f.bytes); snoozed[f.pathKey] = nil; snoozed[f.id] = nil
+            // 删了找不回的逐个记：下次组里多一个少一个，说过留着的还是留着
+            if f.irreplaceable { for p in f.paths { kept[p] = Kept(at: now, bytes: f.bytes) } }
+        }
     }
 
     /// 到下一次周报再问；周五 18:00 前点的跳过当天这次，到下周五
@@ -47,6 +51,7 @@ public struct Decisions: Codable, Equatable {
     }
 
     public func isKept(_ f: Finding) -> Bool {
+        if f.irreplaceable, f.paths.contains(where: { kept[$0] != nil }) { return true }
         guard let k = kept[f.pathKey] ?? kept[f.id] else { return false }
         return f.bytes - k.bytes <= Self.regrowBytes
     }

@@ -93,6 +93,7 @@ import Testing
         #expect(scan(running).first?.detail.contains("有程序从里面运行") == true)
 
         let blind = FakeRunner()
+        blind.on(1, "") { a, _ in a.first == "ps" }
         blind.on(0, "") { a, _ in a.contains("check-ignore") }
         blind.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
         #expect(scan(blind).first?.suggested == false, "ps 失败时当作在用")

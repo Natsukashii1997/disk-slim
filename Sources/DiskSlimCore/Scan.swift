@@ -38,7 +38,11 @@ public struct Scan {
         let trashBytes = allocatedSizeIfReadable(trash)
         // 盘点之后已经删掉的（刚清完）先扣掉，不再冒出来
         let inventory = InventoryLog.standard(home: home).load().latest.map { inv in
-            inv.removing(inv.sizes.keys.filter { !FileManager.default.fileExists(atPath: $0) })
+            inv.removing(inv.sizes.keys.filter { p in
+                var st = stat()
+                // 只认「确实不存在」；没权限看的不算删掉了
+                return lstat(p, &st) != 0 && (errno == ENOENT || errno == ENOTDIR)
+            })
         }
         // 盘点里减掉清单已经列过的，剩下的大目录单列，两边加起来不重复算
         var covered: [String: Int64] = [:]
@@ -79,8 +83,8 @@ public struct Scan {
         if f.area == .downloads, urls.contains(where: { meta.tags($0).contains(DownloadsRules().keepTag) }) {
             return "扫描后标了「保留」，这次不清"
         }
-        // 有人正打开着的旧版本、归档不删；查不到也不删
-        if f.kind == .oldCopies || f.kind == .archive, let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
+        // 有人正打开着的旧版本、归档、子任务记录不删；查不到也不删
+        if f.irreplaceable, let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
         // 子任务记录：再查一遍状态库，扫描后又动过的、成了别人上级的、已经不是子任务的都不删
         if f.kind == .codexSubtasks {
             let ok = Set(CodexSubtasks.eligible(home: home, runner: runner, now: now).map(\.path))

@@ -112,8 +112,7 @@ public struct BuildScanner {
         // 其余（1：没被忽略；124、127：查不了）都不删
         let ignored = runner.run(["git", "--no-optional-locks", "-C", base.path, "check-ignore", "-q", tool.dir + "/"], cwd: nil).status
         if ignored != 0 && (ignored != 128 || insideRepo(base)) { reasons.append("\(tool.dir) 没被 git 忽略，或查不了") }
-        // lsof 正常时至少会列出它自己：空的也算没查到
-        guard let open = openPaths, !open.isEmpty else { return reasons + [WorktreeScanner.unknownUse] }
+        guard let open = openPaths else { return reasons + [WorktreeScanner.unknownUse] }
         func opened(_ u: URL) -> Bool {
             let prefixes = [u.path, u.resolvingSymlinksInPath().path]
             return open.contains { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }
@@ -143,7 +142,7 @@ public struct BuildScanner {
         let c = base.pathComponents
         guard c.count > 4, c[c.count - 2] == "worktrees", c[c.count - 3] == ".claude" else { return nil }
         let project = base.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let locked = WorktreeScanner.lockedWorktrees(project, runner: runner)
+        guard let locked = WorktreeScanner.lockedWorktrees(project, runner: runner) else { return "查不到 worktree 锁没锁" }
         return (locked[base.path] ?? locked[base.resolvingSymlinksInPath().path]).map { $0.isEmpty ? "worktree 被锁住了" : "worktree 被锁住了（\($0)）" }
     }
 

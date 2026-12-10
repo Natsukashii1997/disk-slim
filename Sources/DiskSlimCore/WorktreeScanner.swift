@@ -102,9 +102,10 @@ public struct WorktreeScanner {
     }
 
     /// 「正在用」：扫描时和执行前复核都用。返回原因，空表示没在用
-    public static func inUse(_ wt: URL, target: URL, locked: [String: String], openPaths: [String]?, processes: String, now: Date) -> [String] {
+    public static func inUse(_ wt: URL, target: URL, locked: [String: String]?, openPaths: [String]?, processes: String, now: Date) -> [String] {
         var reasons: [String] = []
-        if let why = locked[wt.path] ?? locked[wt.resolvingSymlinksInPath().path] {
+        if locked == nil { reasons.append("查不到 worktree 锁没锁") }
+        if let locked, let why = locked[wt.path] ?? locked[wt.resolvingSymlinksInPath().path] {
             reasons.append(why.isEmpty ? "worktree 被锁住了" : "worktree 被锁住了（\(why)）")
         }
         if cargoBusy(target) { reasons.append("正在编译") }
@@ -121,14 +122,18 @@ public struct WorktreeScanner {
     /// 超时、起不来时返回 nil：调用方一律当作在用，不当作没人用（L-19）。每次都现查，不缓存：缓存的那一会儿里启动的程序认不出来
     public static func openPaths(_ runner: CommandRunner) -> [String]? {
         let r = runner.run(["/usr/sbin/lsof", "-n", "-d", "cwd,txt", "-Fn"], cwd: nil)
-        guard r.status == 0 || r.status == 1 else { return nil }
-        return r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        // 正常时至少会列出它自己：空的也是没查到
+        return (r.status == 0 || r.status == 1) && !paths.isEmpty ? paths : nil
     }
     static let unknownUse = "查不到有没有程序在用"
 
     /// `git worktree list --porcelain` 里被锁住的 worktree：路径 → 锁的原因（不解析里面的 pid，有锁就算在用）
-    public static func lockedWorktrees(_ project: URL, runner: CommandRunner) -> [String: String] {
-        let out = runner.run(["git", "--no-optional-locks", "-C", project.path, "worktree", "list", "--porcelain"], cwd: nil).output
+    /// 超时、起不来返回 nil：不知道锁没锁，当作锁着（L-19）
+    public static func lockedWorktrees(_ project: URL, runner: CommandRunner) -> [String: String]? {
+        let r = runner.run(["git", "--no-optional-locks", "-C", project.path, "worktree", "list", "--porcelain"], cwd: nil)
+        if r.status == 124 || r.status == 127 { return nil }
+        let out = r.output
         var result: [String: String] = [:], current: String?
         for line in out.split(separator: "\n", omittingEmptySubsequences: false) {
             if line.hasPrefix("worktree ") { current = String(line.dropFirst("worktree ".count)) }

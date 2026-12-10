@@ -1,7 +1,7 @@
 import Foundation
 
 /// 做完事留下来、没人再看的大件（issue #31）：
-/// - 证据目录里的旧安装包：每次装机、验证都留一份整个应用，2026-12-10 驿窗攒了 89 份、9.5 GB。同一个应用留最新 3 份，其余替用户挑好；
+/// - 证据目录里的旧安装包：每次装机、验证都留一份整个应用，2026-12-10 驿窗攒了 89 份、9.5 GB。同一个应用留最近 3 次的，3 天内的一律不动，其余替用户挑好；
 /// - 归档里说好要删的：`~/Archive/repos/待删/` 里的，和 `~/Archive/<目录>/README.md` 写着「到期可删：<日期>」并且过了期的。
 ///   这是用户自己的东西，只问、不替他勾。
 /// 用户在确认页点了之后直接删，不进废纸篓（2026-12-10 常浩定：不清空废纸篓就腾不出空间）；自动清理不碰。
@@ -28,25 +28,25 @@ public struct LeftoverScanner {
     // MARK: 旧安装包
 
     func oldCopies() -> [Finding] {
-        Self.copyGroups(home).compactMap { name, copies in
-            let old = Array(copies.dropFirst(Self.keepCopies))
+        Self.oldCopies(home, now: now).compactMap { name, old in
             if old.isEmpty { return nil }
             let bytes = sizeOf(old)
             if bytes < minBytes { return nil }
             return Finding(area: .hidden, category: Category.oldCopies, title: "\(name) 旧安装包 \(old.count) 份",
-                           detail: "验证时留的旧版本，最新 \(Self.keepCopies) 份留着；旁边的截图和记录不动",
+                           detail: "验证时留的旧版本，最近 \(Self.keepCopies) 次的留着；旁边的截图和记录不动",
                            paths: old.map(\.path).sorted(), bytes: bytes, risk: .confirm, suggested: true, cleanup: .remove)
         }
     }
 
-    /// 应用名 → 各份拷贝，新的在前；不同项目的证据目录分开数。
+    /// 应用名 → 可以清的旧拷贝；不同项目的证据目录分开数。一个证据目录算一次（回退验证会一次拷进好几份），
+    /// 留最近 3 次，3 天内的一律不动：认错先后时也不会碰到刚装的。
     /// 新旧取「主程序的修改时间」和「证据目录名里的日期」中早的那个：`cp -R` 会把旧包的时间改成今天，单看时间会把真正的新版挤掉。
     /// 目录名里没有日期的认不准先后，不列
-    static func copyGroups(_ home: URL) -> [(String, [URL])] {
+    static func oldCopies(_ home: URL, now: Date) -> [(String, [URL])] {
         let fm = FileManager.default
         let support = home.appendingPathComponent("Library/Application Support")
         struct Key: Hashable { let owner: String, name: String }
-        var groups: [Key: [(url: URL, at: Date)]] = [:]
+        var groups: [Key: [(url: URL, at: Date, slot: String)]] = [:]
         for owner in (try? fm.contentsOfDirectory(atPath: support.path)) ?? [] {
             let evidence = support.appendingPathComponent(owner).appendingPathComponent("evidence")
             guard fm.fileExists(atPath: evidence.path), !hasSymlink(evidence.path, under: home),
@@ -57,9 +57,10 @@ public struct LeftoverScanner {
                 if v?.isSymbolicLink == true { continue }
                 if u.pathExtension == "app", v?.isDirectory == true {
                     e.skipDescendants()
-                    let inside = u.deletingLastPathComponent().path.dropFirst(evidence.deletingLastPathComponent().path.count)
-                    if let built = builtAt(u), let day = folderDay(String(inside)) {
-                        groups[Key(owner: owner, name: appName(u)), default: []].append((u.standardizedFileURL, min(built, day)))
+                    // 证据目录往下到它的各级目录名。按层级取，不按路径长度截：系统给的路径可能多一段 /private
+                    let inside = u.pathComponents.suffix(e.level).dropLast()
+                    if let slot = inside.first, let built = builtAt(u), let day = folderDay(inside.joined(separator: "/")) {
+                        groups[Key(owner: owner, name: appName(u)), default: []].append((u.standardizedFileURL, min(built, day), slot))
                     }
                 } else if e.level >= depth {
                     e.skipDescendants()
@@ -67,7 +68,9 @@ public struct LeftoverScanner {
             }
         }
         return groups.sorted { ($0.key.name, $0.key.owner) < ($1.key.name, $1.key.owner) }.map { key, list in
-            (key.name, list.sorted { ($0.at, $0.url.path) > ($1.at, $1.url.path) }.map(\.url))
+            let slots = Dictionary(grouping: list, by: \.slot).mapValues { $0.map(\.at).max()! }
+            let kept = Set(slots.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.prefix(keepCopies).map(\.key))
+            return (key.name, list.filter { !kept.contains($0.slot) && now.timeIntervalSince($0.at) >= 3 * 86_400 }.map(\.url))
         }
     }
 
@@ -115,7 +118,8 @@ public struct LeftoverScanner {
         }
         let archive = home.appendingPathComponent("Archive")
         for dir in (try? fm.contentsOfDirectory(at: archive, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [] {
-            guard !hasSymlink(dir.path, under: home), let due = Self.dueDate(dir), due < now else { continue }
+            // `repos` 是装着所有归档仓库的总目录，里面说要删的在「待删」里，不整个当一个归档
+            guard dir.lastPathComponent != "repos", !hasSymlink(dir.path, under: home), let due = Self.dueDate(dir), due < now else { continue }
             let bytes = sizeOf([dir])
             if bytes < minBytes { continue }
             found.append(Finding(area: .hidden, category: Category.archive, title: "归档 \(dir.lastPathComponent)",
@@ -125,24 +129,32 @@ public struct LeftoverScanner {
         return found
     }
 
-    /// README 里「到期可删：2026-11-25」那一天结束的时刻（北京时间）。写了几个的按最晚的算（改过期）；没写、写得认不出返回 nil
+    /// README 里「到期可删：2026-11-25」那一天结束的时刻（北京时间）。拿不准就返回 nil，不列：
+    /// 写了不要删、作废、延期、保留的；有认不出的到期日；正文里还有比它更晚的日期（多半是改过期）
     static func dueDate(_ dir: URL) -> Date? {
-        guard let text = try? String(contentsOf: dir.appendingPathComponent("README.md"), encoding: .utf8) else { return nil }
-        return text.matches(of: #/到期可删[:：]\s*(\d{4}-\d{2}-\d{2})/#).compactMap { day(String($0.output.1).replacingOccurrences(of: "-", with: "")) }.max()
+        guard let text = try? String(contentsOf: dir.appendingPathComponent("README.md"), encoding: .utf8),
+              !text.contains(#/不要删|别删|不能删|作废|延期|延到|推迟|保留/#) else { return nil }
+        let dues = text.matches(of: #/到期可删[:：]\s*(\d{4}-\d{2}-\d{2})(?!\d)/#).map { day(String($0.output.1).replacingOccurrences(of: "-", with: "")) }
+        guard dues.count == text.matches(of: #/到期可删/#).count, !dues.contains(nil), let due = dues.compactMap({ $0 }).max() else { return nil }
+        let latest = text.matches(of: #/(20\d{2})-(\d{1,2})-(\d{1,2})/#).compactMap { m -> Date? in
+            guard let y = Int(m.output.1), let mo = Int(m.output.2), let d = Int(m.output.3) else { return nil }
+            return day(String(format: "%04d%02d%02d", y, mo, d))
+        }.max()
+        return latest.map { $0 > due } == true ? nil : due
     }
 
     // MARK: 执行前核对
 
     /// 位置和规则现在还成立吗（`SafetyGuard` 和执行前复核都用）：重新认一遍，不信传进来的清单。返回不清的原因
     static func refusal(_ paths: [String], home: URL, now: Date) -> String? {
-        let old = Set(copyGroups(home).flatMap { $0.1.dropFirst(keepCopies) }.map(\.path))
+        let old = Set(oldCopies(home, now: now).flatMap(\.1).map(\.path))
         let pending = home.appendingPathComponent(pendingDelete).standardizedFileURL.path
         let archive = home.appendingPathComponent("Archive").standardizedFileURL.path
         for p in paths {
             let url = URL(fileURLWithPath: p).standardizedFileURL
             let parent = url.deletingLastPathComponent().path
             if old.contains(url.path) || parent == pending && !url.lastPathComponent.hasPrefix(".") { continue }
-            if parent == archive, let due = dueDate(url), due < now { continue }
+            if parent == archive, url.lastPathComponent != "repos", let due = dueDate(url), due < now { continue }
             return "已经不在可以清的范围里"
         }
         return nil

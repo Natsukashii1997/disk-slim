@@ -97,8 +97,8 @@ public struct Bulk: Equatable {
 }
 
 public enum InventoryRules {
-    /// 走几层：`~/Library/Application Support/<应用>/evidence` 正好四层，`~/Documents/ChatGPT/个人/work/<项目>` 五层
-    static let depth = 5
+    /// 走几层：`~/Documents/ChatGPT/个人/work/<项目>/target` 六层
+    static let depth = 6
     /// 这几个只看总数：装的应用按一个个应用列，其余不往下说
     static let systemDepth = 1
     static let keepBytes: Int64 = 100 * 1_048_576
@@ -215,7 +215,13 @@ public enum InventoryRules {
 
     /// 清单外谁涨了，名字写成给人看的。提醒、涨幅页、命令行都用这一个
     public static func growth(_ old: Inventory, _ new: Inventory, home: URL, minBytes: Int64) -> [UsageChange] {
-        let skip = tracked(home: home)
+        // 编译产物也由每日记录管（「某项目 · 编译产物」），同一件事不报两遍
+        let h = home.standardizedFileURL.path
+        let builds = Set(old.sizes.keys).union(new.sizes.keys).filter { p in
+            let last = p.split(separator: "/").last ?? ""
+            return last == "target" || last == ".build" || (last == ".claude" && parent(p) != h)
+        }
+        let skip = tracked(home: home) + builds
         return growth(from: old.removing(skip), to: new.removing(skip), minBytes: minBytes).map { UsageChange(name: display($0.name, home: home), delta: $0.delta) }
     }
 
