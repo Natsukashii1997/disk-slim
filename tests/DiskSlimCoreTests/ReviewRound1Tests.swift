@@ -77,6 +77,39 @@ import Testing
         #expect(InventoryRules.blockedPaths("12\t/u\ndu: /u/a: b: Operation not permitted\ndu: /u/c: Permission denied\n") == ["/u/a: b", "/u/c"])
     }
 
+    /// 第 2 轮 P1-04：删第一份的时候，有人打开了第二份里的普通文件（不是工作目录、不是可执行文件）
+    @Test func 删到一半_后面那份归档或旧安装包被打开了_留着它() {
+        final class Opening: CommandRunner {
+            let first: String, second: String
+            init(_ first: String, _ second: String) { self.first = first; self.second = second }
+            func run(_ a: [String], cwd: URL?) -> (status: Int32, output: String) {
+                if a.first == "ps" { return (0, "login\n") }
+                guard a.first == "/usr/sbin/lsof" else { return (0, "/x\n") }
+                // 第一份一没，就有人打开了第二份；只看工作目录和可执行文件的那种查法看不到
+                let opened = !FileManager.default.fileExists(atPath: first) && !a.contains("cwd,txt")
+                return (0, "n/usr/bin/login\n" + (opened ? "n\(second)/笔记.txt\n" : ""))
+            }
+        }
+        for n in ["甲", "乙"] { t.file("Archive/repos/待删/\(n)/笔记.txt", bytes: 100) }
+        for i in 1...5 { t.file("Library/Application Support/p/evidence/2026-10-0\(i)-x/P-aaaaaa\(i).app/Contents/MacOS/App", bytes: 100, modified: daysAgo(40 - Double(i))) }
+        let found = LeftoverScanner(home: t.url, now: Date(), minBytes: 0).scan()
+        #expect(found.map(\.paths.count) == [2, 2])
+        for f in found {
+            let run = Opening(f.paths[0], f.paths[1])
+            let b = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: run).cleaner(sandbox: true, userConfirmed: true).clean([f])
+            #expect(!FileManager.default.fileExists(atPath: f.paths[0]) && FileManager.default.fileExists(atPath: f.paths[1]), "\(f.title)")
+            #expect(b.items[0].message.contains("1 个有程序打开着没删"), "\(b.items[0].message)")
+        }
+    }
+
+    @Test func 上次只记到上级_里面新读不了一块_也算残缺_三天后认() {
+        let old = Inventory(at: daysAgo(1), freeBytes: 0, sizes: ["/u": 50 * gb, "/u/Lib": 30 * gb])
+        func new(_ lib: Int64, at: Date) -> Inventory { Inventory(at: at, freeBytes: 0, sizes: ["/u": (20 + lib) * gb, "/u/Lib": lib * gb], blocked: ["/u/Lib/Mail/V10"]) }
+        #expect(new(10, at: now).worse(than: old))
+        #expect(!new(30, at: now).worse(than: old), "大小没变，读不了的那块本来就没量到")
+        #expect(!new(10, at: now.addingTimeInterval(3 * 86_400)).worse(than: old))
+    }
+
     @Test func 超时的命令_连它开的子进程一起结束() {
         let mark = "31.\(Int.random(in: 10_000...99_999))"
         let r = execute(URL(fileURLWithPath: "/bin/sh"), ["-c", "/bin/sleep \(mark) & /bin/sleep \(mark)"], env: [:], timeout: 0.5)

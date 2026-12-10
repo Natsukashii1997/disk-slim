@@ -40,8 +40,16 @@ public struct Inventory: Codable, Equatable {
     /// 和 `old` 比是不是残缺：少了权限，或者上次量到过的地方这次读不了、整个根都没量到
     func worse(than old: Inventory) -> Bool {
         if limited && !old.limited { return true }
+        // 三天都这样就认了：不然目录真清掉了、又碰巧多了个读不了的，会一直停在旧的那份
+        if at.timeIntervalSince(old.at) >= 3 * 86_400 { return false }
         let newly = Set(blocked).subtracting(old.blocked)
         if newly.contains(where: { old.sizes[$0] != nil }) { return true }
+        // 上次只记到它的上级：最近的那一级这次少了 1 GB 以上，多半是少量了它
+        for p in newly {
+            var q = InventoryRules.parent(p)
+            while q != "/" && old.sizes[q] == nil { q = InventoryRules.parent(q) }
+            if let before = old.sizes[q], before - (sizes[q] ?? 0) >= 1_073_741_824 { return true }
+        }
         return old.sizes.keys.contains { old.sizes[InventoryRules.parent($0)] == nil && sizes[$0] == nil && newly.contains($0) }
     }
 

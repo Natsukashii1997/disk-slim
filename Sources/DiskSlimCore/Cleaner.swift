@@ -266,8 +266,15 @@ public struct Cleaner {
                     || openPaths.contains { p in paths.contains { p == $0 || p.hasPrefix($0 + "/") } }
             }
             if busy { return result(.skipped, "有程序正在使用，这次先不删") }
-            var bytes: Int64 = 0
+            var bytes: Int64 = 0, inUse = 0
+            // 这几类里打开着普通文件也算在用，上面那次只看得到工作目录和可执行文件
+            let checkEach = f.irreplaceable || safety.mustBeIdle(f)
             for u in existing {
+                // 前面几份可能删了好几分钟：每一份动手前都重查一遍，打开着的、查不到的跳过这一份
+                if checkEach, OpenFiles.inUse([u], open: OpenFiles.list(runner)) != nil {
+                    inUse += 1
+                    continue
+                }
                 // 拿住 cargo 的锁再挪走：这期间开始的编译会等一下，不会往里写；拿不到就是正在编译
                 guard let locks = WorktreeScanner.holdCargoLocks(u) else {
                     return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
@@ -290,7 +297,9 @@ public struct Cleaner {
                     return result(.failed, "删除失败：\(u.lastPathComponent)\(left)", freedBytes: bytes)
                 }
             }
-            return result(.done, f.irreplaceable ? "已删除（不能撤销）" : "已删除（可再生，不能撤销）", freedBytes: bytes)
+            if inUse == existing.count { return result(.skipped, "有程序打开着，或查不到有没有，这次先不删") }
+            return result(.done, (f.irreplaceable ? "已删除（不能撤销）" : "已删除（可再生，不能撤销）") + (inUse > 0 ? "，\(inUse) 个有程序打开着没删" : ""),
+                          freedBytes: bytes)
 
         case .command(let args):
             if !allowCommands { return result(.skipped, "沙盒模式不运行清理命令（它会作用在真实电脑上）") }
