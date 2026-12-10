@@ -123,6 +123,8 @@ final class Store: ObservableObject {
 
     /// 正在后台盘点全盘（约 1 分钟），不挡扫描和清理
     private var takingInventory = false
+    /// 一小时内不连着盘：超时没量成的不会写记录，靠这个挡住
+    private var inventoryTriedAt = Date.distantPast
     /// 最近两份盘点：涨幅页和提醒用
     @Published var inventory = InventoryRecord()
 
@@ -205,8 +207,10 @@ final class Store: ObservableObject {
 
     /// 盘点旧了就在后台重盘，盘完再扫一次，把清单外的大目录换成新的。调试版、离屏截图不盘
     private func takeInventoryIfStale() {
-        guard alertsActive, !takingInventory, InventoryRules.isStale(inventory.latest, free: disk?.availableBytes, now: Date()) else { return }
+        guard alertsActive, !takingInventory, Date().timeIntervalSince(inventoryTriedAt) >= 3600,
+              InventoryRules.isStale(inventory.latest, attemptedAt: inventory.attemptedAt, free: disk?.availableBytes, now: Date()) else { return }
         takingInventory = true
+        inventoryTriedAt = Date()
         let home = home
         Task.detached(priority: .background) {
             let ok = Scan(home: home).takeInventory()
@@ -224,8 +228,7 @@ final class Store: ObservableObject {
     private var grownOutside: [UsageChange] {
         guard let old = inventory.previous, let new = inventory.latest, BeijingTime.dayNumber(new.at) == BeijingTime.dayNumber(Date()),
               BeijingTime.dayNumber(new.at) - BeijingTime.dayNumber(old.at) == 1 else { return [] }
-        return InventoryRules.growth(from: old, to: new, minBytes: Alerts.growthBytes)
-            .map { UsageChange(name: InventoryRules.display($0.name, home: home), delta: $0.delta) }
+        return InventoryRules.growth(old, new, home: home, minBytes: Alerts.growthBytes)
     }
 
     /// 只在真实扫描完成后记（不放进 apply：离屏截图也会调 apply）

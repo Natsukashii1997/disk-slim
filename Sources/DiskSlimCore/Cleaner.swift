@@ -151,8 +151,9 @@ public struct Cleaner {
         }
         let availableBefore = availableSpace(safety.home)
         clearStaging()
-        let processes = runner.run(["ps", "-axo", "command"], cwd: nil).output
-        let openPaths = findings.contains { $0.cleanup == .remove } ? WorktreeScanner.openPaths(runner) : []
+        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
+        // 超时、起不来：不知道谁在跑，凡是要看有没有人在用的都跳过（L-19）
+        let processes = ps.status == 124 || ps.status == 127 ? nil : ps.output
         let meter = newMeter()
         // 逐项落盘：先记一条「进行中」，每清完一项写一次，最后去掉「进行中」。
         // 中途崩溃、被强退、断电时，已经移到废纸篓的也记着、能撤销。每次都在锁里重读再替换，不覆盖别的进程同时写的记录。
@@ -166,7 +167,7 @@ public struct Cleaner {
         }
         persist()
         for f in findings {
-            batch.items.append(clean(f, processes: processes, openPaths: openPaths, meter: meter))
+            batch.items.append(clean(f, processes: processes, meter: meter))
             persist()
         }
         batch.unfinished = nil
@@ -208,7 +209,7 @@ public struct Cleaner {
         }
     }
 
-    private func clean(_ f: Finding, processes: String, openPaths: [String], meter: SizeMeter) -> ItemResult {
+    private func clean(_ f: Finding, processes: String?, meter: SizeMeter) -> ItemResult {
         func result(_ outcome: Outcome, _ message: String, trashedBytes: Int64 = 0, freedBytes: Int64 = 0,
                     trashed: [String: String] = [:]) -> ItemResult {
             ItemResult(title: f.title, paths: f.paths, cleanup: f.cleanup, outcome: outcome, message: message,
@@ -217,8 +218,9 @@ public struct Cleaner {
 
         if let reason = safety.refusal(for: f) { return result(.failed, "拒绝执行：\(reason)") }
         if let reason = recheck(f) { return result(.skipped, reason) }
-        let lines = processes.split(separator: "\n")
+        let lines = (processes ?? "").split(separator: "\n")
         let markers = safety.busyMarkers(for: f)
+        if processes == nil, !markers.isEmpty || f.cleanup == .remove { return result(.skipped, "查不到有没有程序在用，这次先不清") }
         if !markers.isEmpty, lines.contains(where: { line in markers.contains { $0.running(in: line) } }) {
             return result(.skipped, "相关程序正在运行，这次先不清")
         }
@@ -245,6 +247,8 @@ public struct Cleaner {
         case .remove:
             let existing = urls.filter { fm.fileExists(atPath: $0.path) }
             if existing.isEmpty { return result(.skipped, "已经不在了") }
+            // 每一项删之前现查，不用整批开头那一次的：前面几项可能删了好几分钟
+            guard let openPaths = WorktreeScanner.openPaths(runner) else { return result(.skipped, "查不到有没有程序在用，这次先不删") }
             let busy = existing.contains { u in
                 let paths = [u.path, u.resolvingSymlinksInPath().path]
                 return lines.contains { line in paths.contains { line.contains($0) } }

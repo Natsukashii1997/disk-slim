@@ -28,12 +28,13 @@
 
 - 时间：开工 `2026-12-10 17:48`。★ 来由：当天磁盘只剩 2.5 GB，会话手工清到 102 GB；同一时刻 `diskslim scan` 默认勾选只有 51 MB。
 - 改了哪些文件：新增 `BuildScanner.swift`（项目主目录、worktree 的 `.build/`、Sandbox 里的编译产物）、`LeftoverScanner.swift`（证据目录里的旧安装包、说好要删的归档）、`Inventory.swift`（全盘盘点）；`KnownPlaces.swift`（应用缓存、旧日志、应用开着就不清）、`System.swift`（`OpenFiles`、只算旧文件的大小）、`SafetyGuard.swift`、`Scan.swift`、`Alerts.swift`（提醒里写明能清多少、内存借走多少，10 GB 以下再催）、`Doctor.swift`（签名、盘点、提醒没送到算有问题）、`Kind.swift`、`Model.swift`、`Usage.swift`；命令行加 `inventory`；应用后台每天盘点、涨幅页列「其他」里是谁、顶卡按放在哪分类；`scripts/bundle.sh` 改用固定证书签名；PRD、GLOSSARY、LESSONS（L-18）、AGENTS 同步。
-- 测试：`scripts/test.sh` 原样 `✔ Test run with 395 tests in 56 suites passed`（原 365，没有改动原有测试）；`node --test tests/*.test.mjs` 原样 `ℹ pass 11` / `ℹ fail 0`；`node scripts/check-rules.mjs`「通用规则检查通过」。`Replay20261210Tests` 把当天现场摆了一遍：手工清掉的每一类都要报得出来。
+- 测试：`scripts/test.sh` 原样 `✔ Test run with 417 tests in 57 suites passed`（原 365，没有改动原有测试；其中 22 条是独立审查留下和返修补的）；`node --test tests/*.test.mjs` 原样 `ℹ pass 11` / `ℹ fail 0`；`node scripts/check-rules.mjs`「通用规则检查通过」。`Replay20261210Tests` 把当天现场摆了一遍：手工清掉的每一类都要报得出来。
 - 验证：只读，不删任何真实文件。真机 `diskslim inventory` 76 秒、之后 `diskslim scan` 3.3 秒。数据卷已用 331 GB 全部有着落，其中 94 GB 写明「没有完全磁盘访问权限，没量到」（命令行没权限；应用有权限，装机后由它量，未验）。
+- 独立审查（L-06，另一个 agent 只读审查加对抗用例 19 条，16 条红）：P0 一条（查「谁在用」的命令超时被当成没人用，照删，L-19）、P1 五条（没权限时盘点停不下来；刚清掉的又列成清单外；废纸篓和清单里的报成清单外涨了；升级当天误报一天涨了；重新拷贝的旧包把新版挤进待清）、P2 七条、P3 六条，全部修完转绿。返修后未再送审。
 - 截图：离屏截图核对过首页、替你挑好的、先不动三页，布局没变。
 - 发布与回读：未合并、未装机。回滚：主目录检出 `a1c241a` 后重跑 `scripts/install.sh`（会回到临时签名，权限要再给一次）。
 - 与授权不一致之处、遗留问题、范围外发现：① 旧安装包和归档仍按安全底线移到废纸篓，清空前不释放空间；Codex 子任务记录仍是只展示。要直接删、要清子任务，得先改安全底线，已另发改动确认。② 自动清理开关、通知被拒时弹面板，同上一并问。③ 本仓库没有 CI。
-- 本轮新坑：L-18。★
+- 本轮新坑：L-18、L-19。★
 
 ## 量大小跨路径、跨条目也按硬链接去重，清理前后记可用空间（issue #27 收尾）（2026-12-01，Codex 写代码、Claude 派单审查，协调会话派单「修 #27」；PR #30 已 squash 合并 `a1c241a`（常浩经驿窗回「合并」），18:15 已装机）
 

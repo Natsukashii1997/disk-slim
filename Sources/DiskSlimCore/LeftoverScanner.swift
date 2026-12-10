@@ -39,11 +39,14 @@ public struct LeftoverScanner {
         }
     }
 
-    /// 应用名 → 各份拷贝，新的在前。新旧按主程序的修改时间认（拷贝保留原来的时间，目录自己的时间不准）
+    /// 应用名 → 各份拷贝，新的在前；不同项目的证据目录分开数。
+    /// 新旧取「主程序的修改时间」和「证据目录名里的日期」中早的那个：`cp -R` 会把旧包的时间改成今天，单看时间会把真正的新版挤掉。
+    /// 目录名里没有日期的认不准先后，不列
     static func copyGroups(_ home: URL) -> [(String, [URL])] {
         let fm = FileManager.default
         let support = home.appendingPathComponent("Library/Application Support")
-        var groups: [String: [(url: URL, at: Date)]] = [:]
+        struct Key: Hashable { let owner: String, name: String }
+        var groups: [Key: [(url: URL, at: Date)]] = [:]
         for owner in (try? fm.contentsOfDirectory(atPath: support.path)) ?? [] {
             let evidence = support.appendingPathComponent(owner).appendingPathComponent("evidence")
             guard fm.fileExists(atPath: evidence.path), !hasSymlink(evidence.path, under: home),
@@ -54,21 +57,38 @@ public struct LeftoverScanner {
                 if v?.isSymbolicLink == true { continue }
                 if u.pathExtension == "app", v?.isDirectory == true {
                     e.skipDescendants()
-                    // 认不出时间的不参与排序，也就不会被当成旧的
-                    if let at = builtAt(u) { groups[appName(u), default: []].append((u.standardizedFileURL, at)) }
+                    let inside = u.deletingLastPathComponent().path.dropFirst(evidence.deletingLastPathComponent().path.count)
+                    if let built = builtAt(u), let day = folderDay(String(inside)) {
+                        groups[Key(owner: owner, name: appName(u)), default: []].append((u.standardizedFileURL, min(built, day)))
+                    }
                 } else if e.level >= depth {
                     e.skipDescendants()
                 }
             }
         }
-        return groups.sorted { $0.key < $1.key }.map { name, list in
-            (name, list.sorted { ($0.at, $0.url.path) > ($1.at, $1.url.path) }.map(\.url))
+        return groups.sorted { ($0.key.name, $0.key.owner) < ($1.key.name, $1.key.owner) }.map { key, list in
+            (key.name, list.sorted { ($0.at, $0.url.path) > ($1.at, $1.url.path) }.map(\.url))
         }
     }
 
     /// `PostPane-b4de44127820.app` → `PostPane`
     static func appName(_ app: URL) -> String {
         app.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "-[0-9a-f]{7,40}$", with: "", options: .regularExpression)
+    }
+
+    /// 路径里最晚的那个日期（`2026-12-06-…`、`review-20261105-…`）当天结束的时刻
+    static func folderDay(_ path: String) -> Date? {
+        path.matches(of: #/20\d{2}-?\d{2}-?\d{2}/#).compactMap { day(String($0.output).replacingOccurrences(of: "-", with: "")) }.max()
+    }
+
+    /// `20261125` → 那一天结束的时刻（北京时间）；不是真实日期返回 nil
+    private static func day(_ digits: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "yyyyMMdd"
+        f.isLenient = false
+        return f.date(from: digits).map { $0.addingTimeInterval(86_400) }
     }
 
     private static func builtAt(_ app: URL) -> Date? {
@@ -105,16 +125,10 @@ public struct LeftoverScanner {
         return found
     }
 
-    /// README 里「到期可删：2026-11-25」那一天结束的时刻（北京时间）；没写、写得认不出返回 nil
+    /// README 里「到期可删：2026-11-25」那一天结束的时刻（北京时间）。写了几个的按最晚的算（改过期）；没写、写得认不出返回 nil
     static func dueDate(_ dir: URL) -> Date? {
-        guard let text = try? String(contentsOf: dir.appendingPathComponent("README.md"), encoding: .utf8),
-              let r = text.range(of: "到期可删[:：]\\s*\\d{4}-\\d{2}-\\d{2}", options: .regularExpression) else { return nil }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        f.dateFormat = "yyyy-MM-dd"
-        f.isLenient = false
-        return f.date(from: String(text[r].suffix(10))).map { $0.addingTimeInterval(86_400) }
+        guard let text = try? String(contentsOf: dir.appendingPathComponent("README.md"), encoding: .utf8) else { return nil }
+        return text.matches(of: #/到期可删[:：]\s*(\d{4}-\d{2}-\d{2})/#).compactMap { day(String($0.output.1).replacingOccurrences(of: "-", with: "")) }.max()
     }
 
     // MARK: 执行前核对

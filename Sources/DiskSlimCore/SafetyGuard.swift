@@ -61,6 +61,7 @@ public struct SafetyGuard {
             return linked ? "路径里有符号链接" : nil
         case .command(let c):
             guard let place = places.first(where: { $0.cleanup == .command(c) }) else { return "不认识的清理命令" }
+            if f.paths.contains(where: { hasSymlink($0, under: home) }) { return "路径里有符号链接" }
             let expected = Set(place.paths.map { parts(home.appendingPathComponent($0).path) })
             return Set(f.paths.map(parts)) == expected ? nil : "清理命令和它的位置对不上"
         }

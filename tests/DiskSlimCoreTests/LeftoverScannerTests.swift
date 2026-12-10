@@ -17,7 +17,7 @@ import Testing
 
     @Test func 同一个应用留最新三份_新旧按主程序的时间认() {
         // 目录日期和真实时间对不上的：按主程序的时间
-        let copies = (1...5).map { app("postpane/evidence/2026-12-0\(6 - $0)-x", "PostPane-abcdef\($0).app", days: Double($0)) }
+        let copies = (1...5).map { app("postpane/evidence/2026-11-0\(6 - $0)-x", "PostPane-abcdef\($0).app", days: Double($0)) }
         t.file("Library/Application Support/postpane/evidence/2026-12-01-x/shot.png")
         let found = scan()
         #expect(found.count == 1)
@@ -28,8 +28,8 @@ import Testing
     }
 
     @Test func 不同应用分开数_三份以内不动_正在用的数据目录不看() {
-        for i in 1...3 { app("a/evidence/\(i)", "A-aaaaaa\(i).app", days: Double(i)) }
-        for i in 1...3 { app("b/evidence/\(i)", "B.app", days: Double(i)) }
+        for i in 1...3 { app("a/evidence/2026-10-0\(i)", "A-aaaaaa\(i).app", days: Double(i)) }
+        for i in 1...3 { app("b/evidence/2026-10-0\(i)", "B.app", days: Double(i)) }
         for i in 1...9 { app("c/releases/\(i)", "C.app", days: Double(i)) }
         #expect(scan().isEmpty)
     }
@@ -60,7 +60,7 @@ import Testing
 
     /// 安全核对不信传进来的清单：拿最新的几份、归档外的、没到期的来骗，都拒绝
     @Test func 安全核对重新认一遍() {
-        let copies = (1...4).map { app("p/evidence/\($0)", "P-aaaaaa\($0).app", days: Double($0)) }
+        let copies = (1...4).map { app("p/evidence/2026-10-0\(5 - $0)", "P-aaaaaa\($0).app", days: Double($0)) }
         t.file("Archive/repos/待删/旧项目/a.txt")
         t.file("Archive/keep/a.txt")
         let s = SafetyGuard(home: t.url, workRoot: t.url.appendingPathComponent("work"), now: { now })

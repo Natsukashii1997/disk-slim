@@ -1097,8 +1097,7 @@ struct GrowthPage: View {
     @ViewBuilder private var outside: some View {
         if let old = store.inventory.previous, let new = store.inventory.latest {
             section("「其他」里是谁（全盘盘点 \(BeijingTime.shortDay(old.at)) → \(BeijingTime.shortDay(new.at))）", nil)
-            changes(InventoryRules.growth(from: old, to: new, minBytes: 1_073_741_824)
-                .map { UsageChange(name: InventoryRules.display($0.name, home: store.home), delta: $0.delta) })
+            changes(InventoryRules.growth(old, new, home: store.home, minBytes: 1_073_741_824))
         }
     }
 

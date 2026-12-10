@@ -21,17 +21,49 @@ public struct Inventory: Codable, Equatable {
         self.limited = limited
         self.missedBytes = missedBytes
     }
+
+    /// 宽松地读：以后加字段、缺字段都不把整份作废（L-08）
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        at = try c.decode(Date.self, forKey: .at)
+        sizes = try c.decode([String: Int64].self, forKey: .sizes)
+        freeBytes = (try? c.decodeIfPresent(Int64.self, forKey: .freeBytes)) ?? nil ?? 0
+        limited = (try? c.decodeIfPresent(Bool.self, forKey: .limited)) ?? nil ?? false
+        missedBytes = (try? c.decodeIfPresent(Int64.self, forKey: .missedBytes)) ?? nil
+    }
+
+    /// 去掉这几处（连同里面的），并从每一层上级里扣掉
+    public func removing(_ paths: some Sequence<String>) -> Inventory {
+        let gone = Set(paths)
+        if gone.isEmpty { return self }
+        func inside(_ p: String) -> Bool {
+            var q = p
+            while q != "/" && !q.isEmpty { if gone.contains(q) { return true }; q = InventoryRules.parent(q) }
+            return false
+        }
+        var left = sizes
+        for p in gone {
+            // 只扣最外面那一层的：它的上级也在名单里时，上级已经整个扣过了
+            guard let bytes = sizes[p], !inside(InventoryRules.parent(p)) else { continue }
+            var q = InventoryRules.parent(p)
+            while q != "/" && !q.isEmpty { left[q] = left[q].map { max(0, $0 - bytes) }; q = InventoryRules.parent(q) }
+        }
+        return Inventory(at: at, freeBytes: freeBytes, sizes: left.filter { !inside($0.key) }, limited: limited, missedBytes: missedBytes)
+    }
 }
 
 /// inventory.json：最近一份，和它之前那一天的一份（比谁涨了）
 public struct InventoryRecord: Codable, Equatable {
     public var latest: Inventory?
     public var previous: Inventory?
+    /// 最近一次盘的时间，盘得不全、没记下来的也算：不然权限掉了会盘完又盘，停不下来
+    public var attemptedAt: Date?
     public init() {}
 
     /// 同一天（北京时间）重盘只换最新那份，前一天的留着比。
     /// 没权限的命令行盘出来的是残缺的，不拿它盖掉应用盘的完整一份（G-39：量不到不等于没有）
     public mutating func add(_ new: Inventory) {
+        attemptedAt = new.at
         if new.limited, latest?.limited == false { return }
         if let old = latest, BeijingTime.dayKey(old.at) != BeijingTime.dayKey(new.at) { previous = old }
         latest = new
@@ -81,22 +113,32 @@ public enum InventoryRules {
     /// （2026-12-10 显示 250 GB，删了几乎不释放，L-17）
     static let ignored = "com.google.Chrome.code_sign_clone"
 
-    /// 多久重盘：一天一次；可用空间比盘点时少了 8 GB 以上，一小时后就能再盘
-    public static func isStale(_ last: Inventory?, free: Int64?, now: Date) -> Bool {
-        guard let last, last.at <= now else { return true }
-        let age = now.timeIntervalSince(last.at)
-        if BeijingTime.dayKey(last.at) != BeijingTime.dayKey(now), age >= 6 * 3600 { return true }
-        guard let free else { return false }
-        return age >= 3600 && last.freeBytes - free >= Alerts.dropRescanBytes
+    /// 多久重盘：一天一次；可用空间和盘点时差了 8 GB 以上（掉得快，或刚清完），一小时后就能再盘。
+    /// `attemptedAt` 是最近一次盘的时间，盘得不全没记下来的也算
+    public static func isStale(_ last: Inventory?, attemptedAt: Date? = nil, free: Int64?, now: Date) -> Bool {
+        guard let last, last.at <= now else { return attemptedAt.map { now.timeIntervalSince($0) >= 6 * 3600 || $0 > now } ?? true }
+        let tried = max(last.at, attemptedAt.map { $0 > now ? last.at : $0 } ?? last.at)
+        let age = now.timeIntervalSince(tried)
+        if BeijingTime.dayKey(tried) != BeijingTime.dayKey(now), age >= 6 * 3600 { return true }
+        // 最近一次没记下来的，不知道那时的可用空间：等到明天
+        guard let free, tried == last.at else { return false }
+        return age >= 3600 && abs(last.freeBytes - free) >= Alerts.dropRescanBytes
     }
 
-    /// `du -k` 的输出（大小、制表符、路径）。认不出的行跳过
-    static func parse(_ output: String) -> [String: Int64] {
+    /// 每日记录已经在跟的位置：它们涨了由原来的提醒管，不再报成「清单外」的（废纸篓涨本来就不提醒）
+    public static func tracked(home: URL) -> [String] {
+        (KnownPlaces.all.flatMap(\.paths) + ["Downloads", ".Trash"]).map { home.appendingPathComponent($0).standardizedFileURL.path }
+    }
+
+    /// `du -k` 的输出（大小、制表符、路径）。认不出的行跳过；`root` 再小也留着（知道量到了）。
+    /// 目录名里有换行时会拆成两行，前半行可能和真目录同名：同名的取大的
+    static func parse(_ output: String, root: String? = nil) -> [String: Int64] {
         var sizes: [String: Int64] = [:]
         for line in output.split(separator: "\n") {
             guard let tab = line.firstIndex(of: "\t"), let kb = Int64(line[..<tab]), kb >= 0, kb < 1 << 40 else { continue }
             let bytes = kb * 1024
-            if bytes >= keepBytes { sizes[String(line[line.index(after: tab)...])] = bytes }
+            let path = String(line[line.index(after: tab)...])
+            if bytes >= keepBytes || path == root { sizes[path] = max(bytes, sizes[path] ?? 0) }
         }
         return sizes
     }
@@ -107,7 +149,7 @@ public enum InventoryRules {
         var sizes: [String: Int64] = [:]
         for (root, depth) in [(home.standardizedFileURL.path, depth)] + systemRoots.map({ ($0, systemDepth) }) {
             let r = runner.run(["/usr/bin/nice", "-n", "15", "/usr/bin/du", "-xk", "-I", ignored, "-d", String(depth), root], cwd: nil)
-            let part = r.status == 0 || r.status == 1 ? parse(r.output) : [:]
+            let part = r.status == 0 || r.status == 1 ? parse(r.output, root: root) : [:]
             if part[root] == nil {
                 if root == home.standardizedFileURL.path { return nil }
                 continue
@@ -169,6 +211,12 @@ public enum InventoryRules {
         }
         let parents = Set(grown.keys.map(parent))
         return grown.filter { !parents.contains($0.key) }.map { UsageChange(name: $0.key, delta: $0.value) }.sorted { $0.delta > $1.delta }
+    }
+
+    /// 清单外谁涨了，名字写成给人看的。提醒、涨幅页、命令行都用这一个
+    public static func growth(_ old: Inventory, _ new: Inventory, home: URL, minBytes: Int64) -> [UsageChange] {
+        let skip = tracked(home: home)
+        return growth(from: old.removing(skip), to: new.removing(skip), minBytes: minBytes).map { UsageChange(name: display($0.name, home: home), delta: $0.delta) }
     }
 
     /// 给人看的路径：主目录写成 `~`

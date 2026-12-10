@@ -67,12 +67,14 @@ import Testing
             let run = FakeRunner()
             run.on(status, "") { a, _ in a.contains("check-ignore") }
             run.on(0, "x") { a, _ in a.first == "ps" }
+            run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
             #expect(t2.scan(run).first?.suggested == false, "退出码 \(status)")
         }
         // 不在 git 仓库里的试验目录：有标记文件就算
         let run = FakeRunner()
         run.on(128, "") { a, _ in a.contains("check-ignore") }
         run.on(0, "x") { a, _ in a.first == "ps" }
+        run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
         #expect(t2.scan(run).first?.suggested == true)
     }
 
@@ -81,6 +83,7 @@ import Testing
         let compiling = FakeRunner()
         compiling.on(0, "cargo build --manifest-path \(work.path)/p/Cargo.toml\n") { a, _ in a.first == "ps" }
         compiling.on(0, "") { a, _ in a.contains("check-ignore") }
+        compiling.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
         #expect(scan(compiling).first?.detail.contains("正在编译") == true)
 
         let running = FakeRunner()
@@ -91,6 +94,7 @@ import Testing
 
         let blind = FakeRunner()
         blind.on(0, "") { a, _ in a.contains("check-ignore") }
+        blind.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
         #expect(scan(blind).first?.suggested == false, "ps 失败时当作在用")
     }
 

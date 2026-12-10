@@ -98,10 +98,10 @@ case "inventory":
     print("清单外 2 GB 以上的目录 \(bulk.count) 处，共 \(formatBytes(total(bulk)))：")
     for f in bulk { print("  \(formatBytes(f.bytes).padding(toLength: 9, withPad: " ", startingAt: 0)) \(f.title) — \(f.detail)") }
     if let old = record.previous, let new = record.latest {
-        let grown = InventoryRules.growth(from: old, to: new, minBytes: 1_073_741_824)
+        let grown = InventoryRules.growth(old, new, home: home, minBytes: 1_073_741_824)
         if !grown.isEmpty {
             print("\n比 \(BeijingTime.monthDay(old.at)) 涨了 1 GB 以上的：")
-            for c in grown { print("  \(formatDelta(c.delta).padding(toLength: 10, withPad: " ", startingAt: 0)) \(InventoryRules.display(c.name, home: home))") }
+            for c in grown { print("  \(formatDelta(c.delta).padding(toLength: 10, withPad: " ", startingAt: 0)) \(c.name)") }
         }
     }
 
@@ -163,9 +163,9 @@ case "growth":
     }
     let record = InventoryLog.standard(home: home).load()
     if let old = record.previous, let new = record.latest {
-        let grown = InventoryRules.growth(from: old, to: new, minBytes: 1_073_741_824)
+        let grown = InventoryRules.growth(old, new, home: home, minBytes: 1_073_741_824)
         print("\n全盘盘点里涨了 1 GB 以上的目录（\(BeijingTime.shortDay(old.at)) → \(BeijingTime.shortDay(new.at))）：\(grown.isEmpty ? "没有" : "")")
-        for c in grown { print("  \(formatDelta(c.delta).padding(toLength: 10, withPad: " ", startingAt: 0)) \(InventoryRules.display(c.name, home: home))") }
+        for c in grown { print("  \(formatDelta(c.delta).padding(toLength: 10, withPad: " ", startingAt: 0)) \(c.name)") }
     }
     print("\n本命令只读记录，不扫描、不删除。")
 

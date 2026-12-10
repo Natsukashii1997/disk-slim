@@ -124,7 +124,7 @@ public enum Alerts {
         if s.growth {
             for c in grown where c.delta > growthBytes && state.sent["growth|" + c.name] != today {
                 list.append(Alert(key: "growth|" + c.name, day: today, title: "\(c.name) 一天涨了 \(formatBytes(c.delta))",
-                                  body: "这个目录不在清理清单里，去看看是什么。"))
+                                  body: "和昨天的全盘盘点比。点侧边的扫帚浮游兽 › 涨幅，看看是谁。"))
             }
         }
 

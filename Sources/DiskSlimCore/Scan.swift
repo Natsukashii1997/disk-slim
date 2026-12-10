@@ -35,7 +35,10 @@ public struct Scan {
         let downloads = home.appendingPathComponent("Downloads"), trash = home.appendingPathComponent(".Trash")
         let downloadsBytes = FileManager.default.fileExists(atPath: downloads.path) ? allocatedSizeIfReadable(downloads) : nil
         let trashBytes = allocatedSizeIfReadable(trash)
-        let inventory = InventoryLog.standard(home: home).load().latest
+        // 盘点之后已经删掉的（刚清完）先扣掉，不再冒出来
+        let inventory = InventoryLog.standard(home: home).load().latest.map { inv in
+            inv.removing(inv.sizes.keys.filter { !FileManager.default.fileExists(atPath: $0) })
+        }
         // 盘点里减掉清单已经列过的，剩下的大目录单列，两边加起来不重复算
         var covered: [String: Int64] = [:]
         for f in known where f.area == .hidden {
@@ -75,14 +78,15 @@ public struct Scan {
         if f.area == .downloads, urls.contains(where: { meta.tags($0).contains(DownloadsRules().keepTag) }) {
             return "扫描后标了「保留」，这次不清"
         }
+        // 从证据目录里跑着的旧版本不移走；查不到也不移
+        if f.kind == .oldCopies, let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
         // worktree 构建产物：执行前把「是 Rust 构建目录」「正在用」再判一遍（扫描和清理之间可能过了很久，自动清理用的结果最长 1 小时前）
         if f.cleanup == .remove {
             let safety = SafetyGuard(home: home, workRoot: workRoot)
             if safety.mustBeIdle(f), let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
             for dir in urls where BuildScanner.allows(dir.path, home: home, workRoot: workRoot) {
                 let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-                var reasons = BuildScanner.blockers(dir, runner: runner, openPaths: WorktreeScanner.recentOpenPaths(runner, now: now),
-                                                    processes: ps.output, now: now)
+                var reasons = BuildScanner.blockers(dir, runner: runner, openPaths: WorktreeScanner.openPaths(runner), processes: ps.output, now: now)
                 if ps.status != 0 { reasons.append("查不到有没有在编译") }
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
             }
@@ -91,7 +95,7 @@ public struct Scan {
                 let wt = target.deletingLastPathComponent()
                 let project = wt.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                 let reasons = WorktreeScanner.notRustBuild(wt, runner: runner) + WorktreeScanner.inUse(wt, target: target, locked: WorktreeScanner.lockedWorktrees(project, runner: runner),
-                                                    openPaths: WorktreeScanner.recentOpenPaths(runner, now: now), processes: "", now: now)
+                                                    openPaths: WorktreeScanner.openPaths(runner), processes: "", now: now)
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
             }
         }

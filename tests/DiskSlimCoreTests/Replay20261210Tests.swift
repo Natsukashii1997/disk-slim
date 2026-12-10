@@ -21,7 +21,7 @@ import Testing
         for c in ["DoubaoWork", "Doubao", "puccinialin", "camoufox", "colima", "com.tencent.imamac", "manus-updater", "node-gyp",
                   "com.google.antigravity/pending", "Google/Chrome-headless", "claude-cli-nodejs/p"] { file("Library/Caches/\(c)/data") }
         // 驿窗证据里的旧安装包
-        for i in 1...5 { file("Library/Application Support/postpane/evidence/d\(i)/PostPane-aaaaaa\(i).app/Contents/MacOS/PostPane", days: Double(i)) }
+        for i in 1...5 { file("Library/Application Support/postpane/evidence/2026-11-0\(6 - i)-install/PostPane-aaaaaa\(i).app/Contents/MacOS/PostPane", days: Double(i)) }
         // 归档
         file("Archive/repos/待删/旧项目/data")
         file("Archive/2026-10-26-retired/data")

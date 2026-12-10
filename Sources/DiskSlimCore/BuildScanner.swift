@@ -53,7 +53,7 @@ public struct BuildScanner {
             let bytes = sizeOf(dir)
             if bytes < minBytes { return nil }
             var reasons = Self.blockers(dir, runner: runner, openPaths: open, processes: processes.output, now: now)
-            // 进程表读不到就不知道有没有在编译：当作在用（G-39）
+            // 进程表读不到就不知道有没有在编译：当作在用（L-19）
             if processes.status != 0 { reasons.append("查不到有没有在编译") }
             let last = WorktreeScanner.lastBuilt(dir)
             let built = last.map(BeijingTime.monthDay) ?? "日期不明"
@@ -103,19 +103,48 @@ public struct BuildScanner {
     }
 
     /// 不能删的原因，空表示能删。扫描时和执行前复核都用
-    static func blockers(_ dir: URL, runner: CommandRunner, openPaths: [String], processes: String, now: Date) -> [String] {
+    static func blockers(_ dir: URL, runner: CommandRunner, openPaths: [String]?, processes: String, now: Date) -> [String] {
         guard let tool = tools.first(where: { $0.dir == dir.lastPathComponent }) else { return ["不认识的目录"] }
         let base = dir.deletingLastPathComponent()
         var reasons: [String] = []
         if !looksLikeBuild(dir) { reasons.append("看不出是编译产物") }
-        // 0：被忽略；128：不在 git 仓库里（随手建的试验目录）。其余（1：没被忽略；124、127：查不了）都不删
+        // 0：被忽略；128：不在 git 仓库里（随手建的试验目录），但仓库坏了也是 128，上面哪一层有 `.git` 就算查不了。
+        // 其余（1：没被忽略；124、127：查不了）都不删
         let ignored = runner.run(["git", "--no-optional-locks", "-C", base.path, "check-ignore", "-q", tool.dir + "/"], cwd: nil).status
-        if ignored != 0 && ignored != 128 { reasons.append("\(tool.dir) 没被 git 忽略") }
-        if WorktreeScanner.cargoBusy(dir) || compiling(base, dir, tool, processes: processes) { reasons.append("正在编译") }
-        let prefixes = [dir.path, dir.resolvingSymlinksInPath().path]
-        if openPaths.contains(where: { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }) { reasons.append("有程序从里面运行") }
+        if ignored != 0 && (ignored != 128 || insideRepo(base)) { reasons.append("\(tool.dir) 没被 git 忽略，或查不了") }
+        // lsof 正常时至少会列出它自己：空的也算没查到
+        guard let open = openPaths, !open.isEmpty else { return reasons + [WorktreeScanner.unknownUse] }
+        func opened(_ u: URL) -> Bool {
+            let prefixes = [u.path, u.resolvingSymlinksInPath().path]
+            return open.contains { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }
+        }
+        if WorktreeScanner.cargoBusy(dir) || compiling(base, dir, tool, processes: processes)
+            // 刚启动的 swift build 命令行里没有路径、也还没写文件：有编译程序在跑、又有程序的工作目录在这个项目里，就当是它
+            || (opened(base) && processes.split(separator: "\n").contains { line in tool.compilers.contains { WorktreeScanner.runs(line, $0) } }) {
+            reasons.append("正在编译")
+        }
+        if opened(dir) { reasons.append("有程序从里面运行") }
+        if let why = lockReason(base, runner: runner) { reasons.append(why) }
         if WorktreeScanner.recentlyBuilt(dir, now: now) { reasons.append(WorktreeScanner.recentlyBuiltReason) }
         return reasons
+    }
+
+    private static func insideRepo(_ dir: URL) -> Bool {
+        var u = dir.standardizedFileURL
+        while u.path != "/" {
+            if FileManager.default.fileExists(atPath: u.appendingPathComponent(".git").path) { return true }
+            u.deleteLastPathComponent()
+        }
+        return false
+    }
+
+    /// 被 git 锁住的 worktree：里面的 `.build/` 和 `target/` 一个口径，都不动
+    private static func lockReason(_ base: URL, runner: CommandRunner) -> String? {
+        let c = base.pathComponents
+        guard c.count > 4, c[c.count - 2] == "worktrees", c[c.count - 3] == ".claude" else { return nil }
+        let project = base.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let locked = WorktreeScanner.lockedWorktrees(project, runner: runner)
+        return (locked[base.path] ?? locked[base.resolvingSymlinksInPath().path]).map { $0.isEmpty ? "worktree 被锁住了" : "worktree 被锁住了（\($0)）" }
     }
 
     /// 旁边有清单文件，里面有编译工具写的 `CACHEDIR.TAG`（cargo 和 SwiftPM 都写）

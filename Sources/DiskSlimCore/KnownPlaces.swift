@@ -49,10 +49,11 @@ public struct Place {
 }
 
 public enum KnownPlaces {
-    /// 删 7 天前的插件日志。主目录用 `$HOME`：命令写死在表里，`SafetyGuard` 按整条命令比对
+    /// 删 7 天前的插件日志。`find -mtime +6` 才是「满 7 天」：它按整天数往下取整，再比「大于」。
+    /// 主目录用 `$HOME`：命令写死在表里，`SafetyGuard` 按整条命令比对
     static let logDays = 7
     static let pruneClaudeLogs = ["/bin/sh", "-c",
-                                  "exec /usr/bin/find \"$HOME/Library/Caches/claude-cli-nodejs\" -xdev -type f -mtime +\(logDays) -delete"]
+                                  "exec /usr/bin/find \"$HOME/Library/Caches/claude-cli-nodejs\" -xdev -type f -mtime +\(logDays - 1) -delete"]
 
     public static let all: [Place] = [
         // 安全：可再生，默认勾选
