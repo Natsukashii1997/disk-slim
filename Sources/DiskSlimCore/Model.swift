@@ -106,8 +106,8 @@ extension Finding {
         if kept { return .keep }
         if suggested && cleanup.runnable { return .picked }
         if area == .downloads && cleanup.runnable { return .ask }
-        // 说好要删的归档：是用户自己的东西，问一句，不替他勾
-        if kind == .archive && cleanup.runnable { return .ask }
+        // 说好要删的归档、Codex 子任务记录：是用户自己的东西，问一句，不替他勾
+        if [.archive, .codexSubtasks].contains(kind) && cleanup.runnable { return .ask }
         // 内存借走的硬盘够大了：本应用清不了，告诉用户重启就能拿回来
         if kind == .swap && bytes >= Self.swapAskBytes { return .ask }
         if let used = lastUsed, now.timeIntervalSince(used) > Double(Self.unusedDays) * 86_400 { return .ask }

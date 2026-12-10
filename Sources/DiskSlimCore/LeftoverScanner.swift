@@ -4,7 +4,7 @@ import Foundation
 /// - 证据目录里的旧安装包：每次装机、验证都留一份整个应用，2026-12-10 驿窗攒了 89 份、9.5 GB。同一个应用留最新 3 份，其余替用户挑好；
 /// - 归档里说好要删的：`~/Archive/repos/待删/` 里的，和 `~/Archive/<目录>/README.md` 写着「到期可删：<日期>」并且过了期的。
 ///   这是用户自己的东西，只问、不替他勾。
-/// 都按用户文件处理：移到废纸篓，不直接删。
+/// 用户在确认页点了之后直接删，不进废纸篓（2026-12-10 常浩定：不清空废纸篓就腾不出空间）；自动清理不碰。
 public struct LeftoverScanner {
     public static let keepCopies = 3
     static let pendingDelete = "Archive/repos/待删"
@@ -35,7 +35,7 @@ public struct LeftoverScanner {
             if bytes < minBytes { return nil }
             return Finding(area: .hidden, category: Category.oldCopies, title: "\(name) 旧安装包 \(old.count) 份",
                            detail: "验证时留的旧版本，最新 \(Self.keepCopies) 份留着；旁边的截图和记录不动",
-                           paths: old.map(\.path).sorted(), bytes: bytes, risk: .confirm, suggested: true, cleanup: .trash)
+                           paths: old.map(\.path).sorted(), bytes: bytes, risk: .confirm, suggested: true, cleanup: .remove)
         }
     }
 
@@ -110,7 +110,7 @@ public struct LeftoverScanner {
             if !items.isEmpty, bytes >= minBytes {
                 found.append(Finding(area: .hidden, category: Category.archive, title: "归档里「待删」的 \(items.count) 个目录",
                                      detail: "你之前移进「待删」的，一直没真删", paths: items.map(\.standardizedFileURL.path).sorted(),
-                                     bytes: bytes, risk: .confirm, suggested: false, cleanup: .trash))
+                                     bytes: bytes, risk: .confirm, suggested: false, cleanup: .remove))
             }
         }
         let archive = home.appendingPathComponent("Archive")
@@ -120,7 +120,7 @@ public struct LeftoverScanner {
             if bytes < minBytes { continue }
             found.append(Finding(area: .hidden, category: Category.archive, title: "归档 \(dir.lastPathComponent)",
                                  detail: "说明里写着 \(BeijingTime.monthDay(due))到期可删，已经过了", paths: [dir.standardizedFileURL.path],
-                                 bytes: bytes, risk: .confirm, suggested: false, cleanup: .trash))
+                                 bytes: bytes, risk: .confirm, suggested: false, cleanup: .remove))
         }
         return found
     }

@@ -60,7 +60,7 @@ docs/PRD.md          需求（含调研结论、规则、分批计划）
 Package.swift        SwiftPM：DiskSlimCore（规则与模型）、diskslim（命令行）、DiskSlimApp（桌面应用）、DiskSlimCoreTests
 Sources/
   DiskSlimCore/      Model（Finding、风险等级、清理方式、空间三档和 30 / 60 GB 阈值）、Kind（分组名常量、每一项的类型、给人看的名字）、System（元数据、大小、命令、格式）、
-                     DownloadsScanner、WorktreeScanner、BuildScanner（项目主目录和 Sandbox 里的编译产物）、KnownPlaces（缓存 / 需确认 / 只展示）、LeftoverScanner（证据目录里的旧安装包、说好要删的归档）、Inventory（全盘盘点：清单外的大目录、谁涨了、多少没量到）、History（按上次实际释放校正清理命令）、Usage（每日记录、7 天曲线、谁涨了多少）、Alerts（提醒开关与规则、自动清理挑项）、Weekly（每周卡片只问「要你说一句」、周报时间）、Decisions（保留 / 下周再问和 decisions.json）、Persistence（五份记录文件统一的读、留底、加锁写 `RecordFile`）、Scan（总入口、执行前复核）、
+                     DownloadsScanner、WorktreeScanner、BuildScanner（项目主目录和 Sandbox 里的编译产物）、KnownPlaces（缓存 / 需确认 / 只展示）、LeftoverScanner（证据目录里的旧安装包、说好要删的归档）、CodexSubtasks（Codex 子任务记录）、Inventory（全盘盘点：清单外的大目录、谁涨了、多少没量到）、History（按上次实际释放校正清理命令）、Usage（每日记录、7 天曲线、谁涨了多少）、Alerts（提醒开关与规则、自动清理挑项）、Weekly（每周卡片只问「要你说一句」、周报时间）、Decisions（保留 / 下周再问和 decisions.json）、Persistence（五份记录文件统一的读、留底、加锁写 `RecordFile`）、Scan（总入口、执行前复核）、
                      SafetyGuard（执行前重新核对路径和命令的白名单）、Cleaner（执行、操作记录、撤销）、FloatGeometry（悬浮球与面板位置）、Pendant（给驿窗挂件的状态文件、diskslim:// 链接解析、点挂件防抖）、Doctor（`diskslim doctor` 自检、打包写进的版本 `AppBuild`）、
                      Memory（读内存压力、交换、进程，按应用和 Claude Code 会话合计）、MemoryRecord（memory.json：曲线、最后使用、忙闲）、MemoryRules（阈值和应用名单）、MemoryPlan（内存三段）、MemoryGuard（动手前核对）、RunningApps（读运行中的普通应用）
   DiskSlimCLI/       命令行 `diskslim`（scan / clean / undo / inventory / growth / memory / doctor）
@@ -111,7 +111,7 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
 - 新增 Swift 包依赖，先在交接里说明理由，经用户同意再加。
 - 目录名、SwiftPM 目标名、可执行文件名之间不能只差大小写（macOS 不区分大小写，会悄悄合并，L-03）。
 - 引入外部清理命令前，先读它的源码或用 `--dry-run` 看清副作用；每批做完让独立 agent 做一次只读审查和对抗测试（L-06）。
-- 安全底线（[docs/PRD.md](docs/PRD.md) 第 5 节）：用户文件只移到废纸篓，不直接删除、不自动清空废纸篓；「只展示」的项任何路径都删不了；清理前可预览、留日志、可撤销；不用 `sudo`。
+- 安全底线（[docs/PRD.md](docs/PRD.md) 第 5 节）：用户文件只移到废纸篓，不直接删除、不自动清空废纸篓（旧安装包、说好要删的归档、Codex 子任务记录例外，只在用户点了确认页后直接删，见 DECIDED 2026-12-10）；「只展示」的项任何路径都删不了；清理前可预览、留日志、可撤销；不用 `sudo`。
 - 界面上的时间经统一的格式化函数按北京时间显示，不直接截取 ISO 字符串（全局坑 G-02）。
 
 ## AI 接入
@@ -119,7 +119,8 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
 本应用当前不调用 AI：扫描、分级、清理、提醒、内存判断都由本机规则完成，没有任何内容由 AI 替本应用产出（2026-11-07 核实，2026-11-18 第 11 批复核）。会启动的外部程序都不是 AI：已知位置表里的缓存清理命令（`npm`、`uv`、`pnpm`、`pip3`）和查它们在不在的 `which`；判断 worktree 状态的 `gh pr list`、`git`（只读）；判断在不在用的 `ps`、`lsof`。
 
 - 数据对象（来源是本机目录，只统计占用空间、按风险分级，不读内容，不算执行方；定义在 `KnownPlaces.swift`、`WorktreeScanner.swift`）：
-  - 只展示，任何路径都删不了：Claude 对话记录 `~/.claude/projects`；Codex 对话记录 `~/.codex/sessions`、`~/.codex/archived_sessions`。
+  - 只展示，任何路径都删不了：Claude 对话记录 `~/.claude/projects`；Codex 对话记录 `~/.codex/sessions`、`~/.codex/archived_sessions`（派出来的子任务除外，见下一条）。
+  - 需确认：Codex 子任务记录（`CodexSubtasks.swift`）：只读查询 `~/.codex/state_*.sqlite` 认出来，用户点了确认后调用 `codex delete`，不读对话内容。
   - 需确认：Codex 备份 `~/.codex/recovery`（勾选后逐份移到废纸篓）；Cowork 虚拟机 `~/Library/Application Support/Claude/vm_bundles`（本应用不清，只提示去 Claude 设置 › 存储里处理）。
   - 可清理：各项目 `.claude/worktrees/*/target`（Claude 会话 worktree 里的 Rust 构建产物）。
   - 内存（第 11 批，定义在 `Memory.swift`、`MemoryPlan.swift`）：Claude 桌面版的 Claude Code 会话进程（`…/claude-code/…/MacOS/claude`）连同插件进程，只统计内存和 CPU 时间，不读对话内容、命令行参数和环境变量；用户在「要你说一句」点「收掉」时给闲着 12 小时以上的会话进程发 SIGTERM，下次发消息桌面版自动续上。

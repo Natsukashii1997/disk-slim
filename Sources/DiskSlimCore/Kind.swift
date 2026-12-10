@@ -28,6 +28,7 @@ public enum Category {
     // 做完事留下的大件、内存借走的硬盘、清单外的大目录（issue #31）
     public static let oldCopies = "留底的旧安装包"
     public static let archive = "说好要删的归档"
+    public static let codexSubtasks = "Codex 子任务记录"
     public static let swap = "内存借走的硬盘"
     public static let bulk = "清单外的大目录"
 }
@@ -41,7 +42,7 @@ extension Finding {
         /// 项目主目录和 Sandbox 里的编译产物
         case projectBuild
         case packageCache, appCache, appLog, testBrowser, backup, vm, records
-        case oldCopies, archive, swap, bulk
+        case oldCopies, archive, codexSubtasks, swap, bulk
         case other
     }
 
@@ -58,6 +59,7 @@ extension Finding {
         case Category.appLog: .appLog
         case Category.oldCopies: .oldCopies
         case Category.archive: .archive
+        case Category.codexSubtasks: .codexSubtasks
         case Category.swap: .swap
         case Category.bulk: .bulk
         case Category.testBrowser: .testBrowser
@@ -67,6 +69,10 @@ extension Finding {
         default: .other
         }
     }
+
+    /// 删了不会自己长回来、又不进废纸篓的（2026-12-10 常浩定可以直接删）：只有用户在面板的确认页点了才删，
+    /// 自动清理和命令行 `clean --yes` 都不碰
+    public var irreplaceable: Bool { [.oldCopies, .archive, .codexSubtasks].contains(kind) }
 
     /// worktree 构建产物属于哪个项目：标题是「项目 · worktree」，项目名里也可能带「 · 」，所以按最后一个切
     public var worktreeProject: String {

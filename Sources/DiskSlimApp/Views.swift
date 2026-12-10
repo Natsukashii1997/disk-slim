@@ -184,7 +184,7 @@ func diskTop(_ r: ScanReport, limit: Int = 5) -> [DiskTopItem] {
     func add(_ label: String, _ symbol: String, _ bytes: Int64) {
         sums[label] = (symbol, (sums[label]?.1 ?? 0) + bytes)
     }
-    for f in r.findings where f.area == .hidden {
+    for f in r.findings where f.area == .hidden && f.kind != .codexSubtasks { // 子任务记录已经算在对话记录里
         if f.risk == .readOnly { add("对话记录", "bubble.left.and.bubble.right", f.bytes); continue }
         let symbol = switch f.kind {
         case .worktreeBuild: "hammer"
@@ -192,7 +192,7 @@ func diskTop(_ r: ScanReport, limit: Int = 5) -> [DiskTopItem] {
         case .backup: "clock.arrow.circlepath"
         case .packageCache, .appCache, .appLog: "shippingbox"
         case .projectBuild: "hammer"
-        case .oldCopies, .archive: "archivebox"
+        case .oldCopies, .archive, .codexSubtasks: "archivebox"
         case .swap: "memorychip"
         case .testBrowser: "globe"
         default: "folder"
@@ -959,14 +959,21 @@ struct ConfirmView: View {
             Text("确认清理 \(list.count) 项").font(.system(size: 14, weight: .semibold))
             VStack(alignment: .leading, spacing: 6) {
                 line("移到废纸篓，可以撤销", list.filter { $0.cleanup == .trash })
-                line("直接删除可再生的目录，不能撤销", list.filter { $0.cleanup == .remove })
-                line("运行官方清理命令，不能撤销", list.filter { if case .command = $0.cleanup { return true }; return false })
+                line("直接删除可再生的目录，不能撤销", list.filter { $0.cleanup == .remove && !$0.irreplaceable })
+                line("运行官方清理命令，不能撤销", list.filter { if case .command = $0.cleanup { return !$0.irreplaceable }; return false })
+                line("直接删除，删了找不回", list.filter(\.irreplaceable))
+            }
+            if list.contains(where: \.irreplaceable) {
+                Text("删了找不回：\(list.filter(\.irreplaceable).map(\.title).joined(separator: "、"))。想留着的先取消，点它右边的「留着」。")
+                    .font(.system(size: 11.5)).foregroundStyle(Palette.warn).fixedSize(horizontal: false, vertical: true)
             }
             // 替你挑好的已经替用户判断过；自己从「先不动」里挑的需确认项才提醒
             if list.contains(where: { $0.risk == .confirm && store.bucket($0) != .picked }) {
                 Text("其中有「需确认」的项，请确认你已经看过。").font(.system(size: 11.5)).foregroundStyle(Palette.warn)
             }
-            Text("移到废纸篓的要清空废纸篓后才真正腾出空间。").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            if list.contains(where: { $0.cleanup == .trash }) {
+                Text("移到废纸篓的要清空废纸篓后才真正腾出空间。").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
             HStack(spacing: 8) {
                 Button("取消") { store.ui.confirming = nil }.buttonStyle(QuietButton())
                 Button(store.busy ? "正在扫描…" : "确认清理") { store.clean(list) }
@@ -1160,7 +1167,7 @@ struct AlertsPage: View {
                 toggle(\.growth, s.growth, "某个位置一天涨超过 10 GB 时发通知", "比如某个项目一天多开了几个 worktree")
                 toggle(\.weekly, s.weekly, "每周五 18:00 发周报", "有待决定的事才发；那时没开着应用，之后打开会补发")
                 toggle(\.autoClean, s.autoClean, "自动清理缓存和构建产物",
-                       "默认关。打开后只在可用低于 60 GB 时、每天最多一次，只清「缓存与构建产物」里默认勾选的项，下载文件夹不动。运行清理命令和直接删除的不能撤销。")
+                       "打开后只在可用低于 60 GB 时清，两次至少隔 2 小时。只清删了会自己长回来的：应用缓存、闲置的编译产物、旧日志。下载文件夹、旧安装包、归档、对话记录都不动。清掉的不能撤销。")
                 switchRow(store.floatingBallOn, "显示桌面悬浮球",
                           "贴在屏幕边上，点一下打开这个面板；拖到左边或右边会自动贴边。可用低于 60 GB 时左上角亮橙点，低于 30 GB 亮红点。关掉后从驿窗侧栏的扫帚浮游兽打开") {
                     store.floatingBallOn.toggle()

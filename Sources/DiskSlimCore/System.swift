@@ -253,11 +253,12 @@ func execute(_ executable: URL, _ args: [String], env: [String: String], cwd: UR
     p.standardError = FileHandle.nullDevice
     p.standardInput = FileHandle.nullDevice
     do { try p.run() } catch { return (127, "") }
-    // 在后台读完输出，避免输出塞满管道卡死；主线等读完或超时
+    // 在后台读完输出，避免输出塞满管道卡死；主线等读完或超时。
+    // 单开线程，不用系统公用的线程池：同时跑的命令多到把池子占满时，读的活排不上，所有命令一起等到超时（2026-12-10 测试里碰到）
     var data = Data()
     let done = DispatchGroup()
     done.enter()
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
         data = out.fileHandleForReading.readDataToEndOfFile()
         done.leave()
     }

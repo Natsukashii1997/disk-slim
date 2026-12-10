@@ -247,3 +247,14 @@ import Testing
         #expect(formatBytes(500) == "1 KB")
     }
 }
+
+/// 同时跑很多外部命令时，读输出不能排在等输出的后面（原来共用一个线程池，占满后一起等到 120 秒超时）
+@Suite struct ParallelCommandTests {
+    @Test func 同时跑很多命令_不会互相卡到超时() async {
+        let ok = await withTaskGroup(of: Bool.self) { g in
+            for _ in 0..<64 { g.addTask { ProcessRunner(timeout: 20).run(["/bin/echo", "x"], cwd: nil).output == "x\n" } }
+            return await g.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        #expect(ok == 64)
+    }
+}

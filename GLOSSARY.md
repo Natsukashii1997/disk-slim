@@ -11,6 +11,7 @@
 | 分组 | `Finding.category` | 界面按它分组的中文名，如「安装包」「包管理器缓存」。分组名只在 `Kind.swift` 的 `Category` 里写一遍；判断「这一项是什么」用 `Finding.kind`，不拿文案去比，给人看的名字（`friendlyName`、`pickedLabel`、`Usage.partName`）都从它派生，`FindingKindTests` 逐字锁着 |
 | 安全 / 需确认 / 只展示 | `Risk.safe` / `.confirm` / `.readOnly` | 风险等级。只展示的任何路径都删不了。易混：标 `safe` 不等于能清，能不能清看 `cleanup` |
 | 怎么清 | `Cleanup.trash` / `.remove` / `.command` / `.none` | 移到废纸篓 / 直接删（只给可再生的目录）/ 跑工具自带的清理命令 / 清不了 |
+| 删了找不回的 | `Finding.irreplaceable` | 旧安装包、归档、Codex 子任务记录：不进废纸篓，只有用户在确认页点了才删 |
 | 默认勾选 | `Finding.suggested` | 扫描规则建议清它。扫描器给初值，之后三道调整：命令找不到（`applyAvailability`）、上次几乎没释放（`applyHistory`）、用户选过保留（`applyDecisions`） |
 | 现在勾着 | `Store.selected` | 用户此刻在界面上勾着的项，初值是所有默认勾选的 |
 | 能不能勾 | `Finding.selectable`（应用层） | 不是只展示、而且有清理方式。易混：核心层另有 `Cleanup.runnable`，意思几乎一样 |

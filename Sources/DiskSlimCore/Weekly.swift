@@ -20,8 +20,8 @@ public struct WeeklyCard: Identifiable {
 
     public var bytes: Int64 { findings.reduce(0) { $0 + $1.bytes } }
     public var paths: [String] { findings.flatMap(\.paths) }
-    /// 全是移到废纸篓的写「移到废纸篓」，否则写「清理」
-    public var actionLabel: String { findings.allSatisfy { $0.cleanup == .trash } ? "移到废纸篓" : "清理" }
+    /// 全是移到废纸篓的写「移到废纸篓」，删了回不来的写「删掉」，否则写「清理」
+    public var actionLabel: String { findings.allSatisfy { $0.cleanup == .trash } ? "移到废纸篓" : findings.contains(where: \.irreplaceable) ? "删掉" : "清理" }
 }
 
 public enum Weekly {

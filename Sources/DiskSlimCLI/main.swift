@@ -106,7 +106,10 @@ case "inventory":
     }
 
 case "clean":
-    let picked = scan.run().findings.filter(\.suggested)
+    let suggested = scan.run().findings.filter(\.suggested)
+    let picked = suggested.filter { !$0.irreplaceable }
+    let panelOnly = suggested.filter(\.irreplaceable)
+    if !panelOnly.isEmpty { print("有 \(panelOnly.count) 项（\(formatBytes(total(panelOnly)))）删了回不来，只能在面板里确认后删，这里不处理：\(panelOnly.map(\.title).joined(separator: "、"))") }
     if picked.isEmpty { print("没有默认勾选的项，不需要清理。"); break }
     let execute = args.contains("--yes")
     print(execute ? "执行：\(picked.count) 项" : "预览：默认勾选 \(picked.count) 项，共 \(formatBytes(total(picked)))")

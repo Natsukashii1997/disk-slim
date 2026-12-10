@@ -95,8 +95,8 @@ public enum Usage {
         var parts: [String: Int64] = [:]
         if let dl = r.downloadsBytes { parts[downloads] = dl }
         if let trash = r.trashBytes { parts[Usage.trash] = trash }
-        // 清单外的大目录不进每日记录：哪天单列、哪天并进上一级会变，拿来比会报出假涨跌。谁涨了看盘点（`InventoryRules.growth`）
-        for f in r.findings where f.area == .hidden && f.kind != .bulk {
+        // 子任务记录已经算在「Codex 对话记录」里，不重复记。清单外的大目录不进每日记录：哪天单列、哪天并进上一级会变，拿来比会报出假涨跌。谁涨了看盘点（`InventoryRules.growth`）
+        for f in r.findings where f.area == .hidden && f.kind != .bulk && f.kind != .codexSubtasks {
             parts[partName(f), default: 0] += f.bytes
         }
         return UsageSample(at: r.scannedAt, totalBytes: disk.totalBytes, freeBytes: disk.availableBytes, parts: parts, version: version)

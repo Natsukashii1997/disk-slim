@@ -271,7 +271,7 @@ public struct Cleaner {
                 if moved { WorktreeScanner.release(locks) }
                 defer { if !moved { WorktreeScanner.release(locks) } }
                 do {
-                    try fm.removeItem(at: moved ? staged : u)
+                    try removeEvenReadOnly(moved ? staged : u)
                     meter.confirm(measurement)
                     bytes += measurement.bytes
                 } catch {
@@ -279,10 +279,11 @@ public struct Cleaner {
                     return result(.failed, "删除失败：\(u.lastPathComponent)\(left)", freedBytes: bytes)
                 }
             }
-            return result(.done, "已删除（可再生，不能撤销）", freedBytes: bytes)
+            return result(.done, f.irreplaceable ? "已删除（不能撤销）" : "已删除（可再生，不能撤销）", freedBytes: bytes)
 
         case .command(let args):
             if !allowCommands { return result(.skipped, "沙盒模式不运行清理命令（它会作用在真实电脑上）") }
+            if f.kind == .codexSubtasks { return cleanSubtasks(f, args, result: { result($0, $1, freedBytes: $2) }) }
             let beforeMeter = newMeter()
             let before = urls.reduce(Int64(0)) { $0 + beforeMeter.size($1) }
             let r = runner.run(args, cwd: nil)
@@ -295,6 +296,42 @@ public struct Cleaner {
 
         case .none:
             return result(.failed, "这一项没有清理方式")
+        }
+    }
+
+    /// 一份一份交给 Codex 自己的命令删；连着三份不成就停，不硬删文件
+    private func cleanSubtasks(_ f: Finding, _ args: [String], result: (Outcome, String, Int64) -> ItemResult) -> ItemResult {
+        var freed: Int64 = 0, done = 0, failed = 0, streak = 0
+        for path in f.paths {
+            guard FileManager.default.fileExists(atPath: path), let id = CodexSubtasks.id(of: path, home: safety.home) else { continue }
+            let bytes = newMeter().size(URL(fileURLWithPath: path))
+            let r = runner.run(args + [id], cwd: nil)
+            if r.status == 0, !FileManager.default.fileExists(atPath: path) {
+                freed += bytes
+                done += 1
+                streak = 0
+            } else {
+                failed += 1
+                streak += 1
+                if streak >= 3 { break }
+            }
+        }
+        if failed > 0 { return result(.failed, "删了 \(done) 份，\(failed) 份没删成\(streak >= 3 ? "，已停下" : "")", freed) }
+        return done == 0 ? result(.skipped, "已经不在了", 0) : result(.done, "已删除 \(done) 份子任务记录（不能撤销）", freed)
+    }
+
+    /// 里面有只读目录时（旧的发布版本常这样设）先给目录加上写权限再删。只动要删的这棵树里的真目录，不跟着链接走
+    private func removeEvenReadOnly(_ u: URL) throws {
+        let fm = FileManager.default
+        do { try fm.removeItem(at: u) } catch {
+            func unlock(_ d: URL) {
+                var st = stat()
+                guard lstat(d.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return }
+                if st.st_mode & S_IWUSR == 0 || st.st_mode & S_IXUSR == 0 { chmod(d.path, st.st_mode | S_IRWXU) }
+                for name in (try? fm.contentsOfDirectory(atPath: d.path)) ?? [] { unlock(d.appendingPathComponent(name)) }
+            }
+            unlock(u)
+            try fm.removeItem(at: u)
         }
     }
 

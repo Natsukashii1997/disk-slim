@@ -23,7 +23,7 @@ import Testing
         #expect(found.count == 1)
         #expect(found[0].paths == [copies[3], copies[4]].map(\.path).sorted())
         #expect(found[0].title == "PostPane 旧安装包 2 份")
-        #expect(found[0].suggested && found[0].risk == .confirm && found[0].cleanup == .trash)
+        #expect(found[0].suggested && found[0].risk == .confirm && found[0].cleanup == .remove && found[0].irreplaceable)
         #expect(Alerts.autoCleanPicks(found).isEmpty, "用户文件不自动动")
     }
 
@@ -65,7 +65,7 @@ import Testing
         t.file("Archive/keep/a.txt")
         let s = SafetyGuard(home: t.url, workRoot: t.url.appendingPathComponent("work"), now: { now })
         func refusal(_ category: String, _ path: URL) -> String? {
-            s.refusal(for: Finding(area: .hidden, category: category, title: "", detail: "", paths: [path.path], bytes: 1, risk: .confirm, suggested: true, cleanup: .trash))
+            s.refusal(for: Finding(area: .hidden, category: category, title: "", detail: "", paths: [path.path], bytes: 1, risk: .confirm, suggested: true, cleanup: .remove))
         }
         #expect(refusal(Category.oldCopies, copies[3]) == nil)
         #expect(refusal(Category.archive, t.url.appendingPathComponent("Archive/repos/待删/旧项目")) == nil)
@@ -73,9 +73,40 @@ import Testing
                     t.url.appendingPathComponent("Archive"), t.url.appendingPathComponent("Documents")] {
             #expect(refusal(Category.oldCopies, bad) != nil && refusal(Category.archive, bad) != nil, "\(bad.path)")
         }
-        // 归档换成直接删除也不行
-        let f = Finding(area: .hidden, category: Category.archive, title: "", detail: "",
-                        paths: [t.url.appendingPathComponent("Archive/repos/待删/旧项目").path], bytes: 1, risk: .confirm, suggested: true, cleanup: .remove)
+        // 换个分组名来删归档也不行
+        let f = Finding(area: .hidden, category: Category.appCache, title: "", detail: "",
+                        paths: [t.url.appendingPathComponent("Archive/repos/待删/旧项目").path], bytes: 1, risk: .safe, suggested: true, cleanup: .remove)
         #expect(s.refusal(for: f) != nil)
+    }
+
+    func quiet() -> FakeRunner {
+        let run = FakeRunner()
+        run.on(0, "login\n") { a, _ in a.first == "ps" }
+        run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        return run
+    }
+
+    /// 2026-12-10 手工删归档时卡在只读目录上：旧的发布版本整个设成了只读
+    @Test func 确认后真的直接删_只读目录也删得掉_旁边的不动() {
+        t.file("Archive/repos/待删/旧项目/release/node_modules/a.js", bytes: 100)
+        t.file("Archive/repos/待删/移入记录.tsv")
+        let outside = t.file("outside/keep.txt")
+        let release = t.url.appendingPathComponent("Archive/repos/待删/旧项目/release")
+        try! FileManager.default.createSymbolicLink(at: release.appendingPathComponent("link"), withDestinationURL: outside.deletingLastPathComponent())
+        for d in ["node_modules", ""] { chmod(release.appendingPathComponent(d).path, 0o555) }
+        let found = LeftoverScanner(home: t.url, now: Date(), minBytes: 0).scan()
+        let batch = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: quiet()).cleaner(sandbox: true).clean(found)
+        #expect(batch.items.map(\.message) == ["已删除（不能撤销）"])
+        #expect(!FileManager.default.fileExists(atPath: release.deletingLastPathComponent().path))
+        #expect(FileManager.default.fileExists(atPath: t.url.appendingPathComponent("Archive/repos/待删/移入记录.tsv").path))
+        #expect(FileManager.default.fileExists(atPath: outside.path), "链接指向的地方不碰")
+    }
+
+    @Test func 有人打开着归档里的文件_不删() {
+        t.file("Archive/repos/待删/旧项目/a.txt", bytes: 100)
+        let f = LeftoverScanner(home: t.url, now: Date(), minBytes: 0).scan()
+        let run = FakeRunner()
+        run.on(0, "n\(f[0].paths[0])/a.txt\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        #expect(Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run).recheck(f[0]) != nil)
     }
 }

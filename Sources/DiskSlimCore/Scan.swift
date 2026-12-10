@@ -30,6 +30,7 @@ public struct Scan {
             + applyHistory(applyAvailability(KnownPlacesScanner(home: home, now: now, openFiles: { OpenFiles.list(runner) }).scan(), runner: runner),
                            history: OperationLog.standard(home: home).load(readOnly: true), now: now)
             + LeftoverScanner(home: home, now: now).scan()
+            + applyAvailability(CodexSubtasks.scan(home: home, runner: runner, now: now), runner: runner)
             + Self.swap(memory(), now: now),
             DecisionLog.standard(home: home).load(readOnly: true))
         let downloads = home.appendingPathComponent("Downloads"), trash = home.appendingPathComponent(".Trash")
@@ -41,7 +42,7 @@ public struct Scan {
         }
         // 盘点里减掉清单已经列过的，剩下的大目录单列，两边加起来不重复算
         var covered: [String: Int64] = [:]
-        for f in known where f.area == .hidden {
+        for f in known where f.area == .hidden && f.kind != .codexSubtasks { // 子任务记录已经算在 Codex 对话记录里
             for (i, p) in f.paths.enumerated() { covered[URL(fileURLWithPath: p).standardizedFileURL.path] = i == 0 ? f.bytes : 0 }
         }
         covered[downloads.standardizedFileURL.path] = downloadsBytes ?? 0
@@ -78,8 +79,13 @@ public struct Scan {
         if f.area == .downloads, urls.contains(where: { meta.tags($0).contains(DownloadsRules().keepTag) }) {
             return "扫描后标了「保留」，这次不清"
         }
-        // 从证据目录里跑着的旧版本不移走；查不到也不移
-        if f.kind == .oldCopies, let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
+        // 有人正打开着的旧版本、归档不删；查不到也不删
+        if f.kind == .oldCopies || f.kind == .archive, let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
+        // 子任务记录：再查一遍状态库，扫描后又动过的、成了别人上级的、已经不是子任务的都不删
+        if f.kind == .codexSubtasks {
+            let ok = Set(CodexSubtasks.eligible(home: home, runner: runner, now: now).map(\.path))
+            if !f.paths.allSatisfy(ok.contains) { return "扫描后情况变了，重新扫描后再清" }
+        }
         // worktree 构建产物：执行前把「是 Rust 构建目录」「正在用」再判一遍（扫描和清理之间可能过了很久，自动清理用的结果最长 1 小时前）
         if f.cleanup == .remove {
             let safety = SafetyGuard(home: home, workRoot: workRoot)
