@@ -13,12 +13,23 @@ public enum Category {
     public static let landedBuild = "已合并 worktree 的构建产物"
     public static let activeBuild = "还在做的 worktree 构建产物"
     public static let blockedBuild = "暂时不能清的构建产物"
+    // 项目主目录、Sandbox 里的编译产物（issue #31）
+    public static let idleProjectBuild = "闲置项目的编译产物"
+    public static let recentProjectBuild = "最近编译过的项目编译产物"
+    public static let blockedProjectBuild = "正在用的项目编译产物"
     // 已知位置
     public static let packageCache = "包管理器缓存"
+    public static let appCache = "应用缓存"
+    public static let appLog = "旧日志"
     public static let testBrowser = "测试用浏览器"
     public static let backup = "备份快照"
     public static let vm = "虚拟机"
     public static let records = "对话记录"
+    // 做完事留下的大件、内存借走的硬盘、清单外的大目录（issue #31）
+    public static let oldCopies = "留底的旧安装包"
+    public static let archive = "说好要删的归档"
+    public static let swap = "内存借走的硬盘"
+    public static let bulk = "清单外的大目录"
 }
 
 extension Finding {
@@ -27,7 +38,10 @@ extension Finding {
         case installer, extractedArchive, staleDownload, recentBigDownload
         /// worktree 的 `target/`，三种状态（已合并 / 还在做 / 暂时不能清）都是它
         case worktreeBuild
-        case packageCache, testBrowser, backup, vm, records
+        /// 项目主目录和 Sandbox 里的编译产物
+        case projectBuild
+        case packageCache, appCache, appLog, testBrowser, backup, vm, records
+        case oldCopies, archive, swap, bulk
         case other
     }
 
@@ -38,7 +52,14 @@ extension Finding {
         case Category.staleDownload: .staleDownload
         case Category.recentBigDownload: .recentBigDownload
         case Category.landedBuild, Category.activeBuild, Category.blockedBuild: .worktreeBuild
+        case Category.idleProjectBuild, Category.recentProjectBuild, Category.blockedProjectBuild: .projectBuild
         case Category.packageCache: .packageCache
+        case Category.appCache: .appCache
+        case Category.appLog: .appLog
+        case Category.oldCopies: .oldCopies
+        case Category.archive: .archive
+        case Category.swap: .swap
+        case Category.bulk: .bulk
         case Category.testBrowser: .testBrowser
         case Category.backup: .backup
         case Category.vm: .vm
@@ -59,6 +80,7 @@ extension Finding {
 public func friendlyName(_ f: Finding) -> String {
     switch f.kind {
     case .worktreeBuild: "AI 编译文件 · \(f.worktreeProject)"
+    case .projectBuild: "编译文件 · \(f.title)"
     // 备份文件夹名很长，日期已经写在说明里
     case .backup: "Codex 备份"
     default: f.title
@@ -75,7 +97,7 @@ public func pickedLabel(_ f: Finding) -> String {
         }
     }
     return switch f.kind {
-    case .worktreeBuild: "AI 写代码编出来的文件"
+    case .worktreeBuild, .projectBuild: "AI 写代码编出来的文件"
     case .backup: "Codex 旧备份"
     case .packageCache: "下载缓存"
     default: f.category

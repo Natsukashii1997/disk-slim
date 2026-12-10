@@ -190,11 +190,14 @@ func diskTop(_ r: ScanReport, limit: Int = 5) -> [DiskTopItem] {
         case .worktreeBuild: "hammer"
         case .vm: "desktopcomputer"
         case .backup: "clock.arrow.circlepath"
-        case .packageCache: "shippingbox"
+        case .packageCache, .appCache, .appLog: "shippingbox"
+        case .projectBuild: "hammer"
+        case .oldCopies, .archive: "archivebox"
+        case .swap: "memorychip"
         case .testBrowser: "globe"
         default: "folder"
         }
-        add(pickedLabel(f), symbol, f.bytes)
+        add(f.kind == .bulk ? InventoryRules.group(f) : pickedLabel(f), symbol, f.bytes)
     }
     let downloads = r.downloadsBytes ?? r.findings.filter { $0.area == .downloads }.reduce(0) { $0 + $1.bytes }
     if downloads > 0 { add("下载文件夹", "arrow.down.circle", downloads) }
@@ -315,7 +318,7 @@ struct HomeView: View {
         Button { store.openFullDiskAccessSettings() } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "lock.shield").foregroundStyle(t.orange)
-                Text("\(store.unreadable.joined(separator: "、"))读不了，它们的变化会算进「其他」。点这里打开「完全磁盘访问权限」，把磁盘瘦身加进去；列表里已经有的话，先用「−」删掉再加（每次更新后都要）。")
+                Text("\(store.unreadable.joined(separator: "、"))读不了，它们的变化会算进「其他」。点这里打开「完全磁盘访问权限」，把磁盘瘦身加进去；列表里已经有的话，先用「−」删掉再加。")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(12)
@@ -1082,10 +1085,20 @@ struct GrowthPage: View {
                                 Usage.freeChange(from: first, to: last))
                         changes(Usage.changes(from: first, to: last))
                     }
+                    outside
                     Text("扫描完成就记一次，同一天只留最后一份；变化不到 50 MB 的不列。移到废纸篓的东西清空前仍占空间；读不了的位置（比如没有权限）当天不单列，变化算进「其他」。")
                         .font(.system(size: 11)).foregroundStyle(.tertiary).padding(8)
                 }
             }
+        }
+    }
+
+    /// 「其他」里到底是谁：全盘盘点里涨了 1 GB 以上的目录
+    @ViewBuilder private var outside: some View {
+        if let old = store.inventory.previous, let new = store.inventory.latest {
+            section("「其他」里是谁（全盘盘点 \(BeijingTime.shortDay(old.at)) → \(BeijingTime.shortDay(new.at))）", nil)
+            changes(InventoryRules.growth(from: old, to: new, minBytes: 1_073_741_824)
+                .map { UsageChange(name: InventoryRules.display($0.name, home: store.home), delta: $0.delta) })
         }
     }
 

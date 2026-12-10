@@ -69,6 +69,11 @@ public struct UsageLog {
 public struct UsageChange: Equatable {
     public let name: String
     public let delta: Int64
+
+    public init(name: String, delta: Int64) {
+        self.name = name
+        self.delta = delta
+    }
 }
 
 public enum Usage {
@@ -83,7 +88,8 @@ public enum Usage {
         var parts: [String: Int64] = [:]
         if let dl = r.downloadsBytes { parts[downloads] = dl }
         if let trash = r.trashBytes { parts[Usage.trash] = trash }
-        for f in r.findings where f.area == .hidden {
+        // 清单外的大目录不进每日记录：哪天单列、哪天并进上一级会变，拿来比会报出假涨跌。谁涨了看盘点（`InventoryRules.growth`）
+        for f in r.findings where f.area == .hidden && f.kind != .bulk {
             parts[partName(f), default: 0] += f.bytes
         }
         return UsageSample(at: r.scannedAt, totalBytes: disk.totalBytes, freeBytes: disk.availableBytes, parts: parts)
@@ -92,6 +98,9 @@ public enum Usage {
     /// 同类的合成一个位置：同一项目的 worktree 构建产物合起来，多份 Codex 备份合起来
     public static func partName(_ f: Finding) -> String {
         if f.kind == .worktreeBuild { return "\(f.worktreeProject) · worktree 构建产物" }
+        if f.kind == .projectBuild { return "\(f.title) · 编译产物" }
+        if f.kind == .oldCopies { return "留底的旧安装包" }
+        if f.kind == .archive { return "说好要删的归档" }
         if f.kind == .backup { return "Codex 备份" }
         return f.title
     }

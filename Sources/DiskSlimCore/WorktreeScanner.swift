@@ -6,7 +6,7 @@ import Foundation
 /// 外加 2 小时内没编译过。
 /// - 已落地（PR 已合并且停在合并时的提交，或者当前提交已在 main 里）、没有未提交的改动：安全、默认勾选，可以自动清理。
 /// - 其余没在用的（PR 还没合并，或有未提交的改动）：也默认勾选（2026-11-18 常浩定，issue #4），但标成需确认，自动清理不碰。
-/// 项目主仓库根目录的 `target/` 不在扫描范围内；路径里有符号链接的 worktree 直接跳过。
+/// 项目主目录的 `target/` 归 `BuildScanner`（issue #31 起）；路径里有符号链接的 worktree 直接跳过。
 public struct WorktreeScanner {
     let workRoot: URL
     let now: Date

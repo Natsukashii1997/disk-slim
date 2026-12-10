@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 把桌面应用打包成 dist/DiskSlim.app，并做本机签名（ad-hoc）。不安装、不启动。
+# 把桌面应用打包成 dist/DiskSlim.app，并用本机的固定证书签名。不安装、不启动。
 # 用法：scripts/bundle.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,5 +47,13 @@ COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo 未知)
 plutil -insert DiskSlimCommit -string "$COMMIT" "$APP/Contents/Info.plist"
 plutil -insert DiskSlimBuiltAt -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$APP/Contents/Info.plist"
 
-codesign --force --sign - "$APP" >/dev/null
+# 用驿窗那张本机自签证书：签名固定，重装后系统还认得是同一个应用，通知和完全磁盘访问权限不掉。
+# 原来每次用临时签名，装一次权限就作废一次，提醒因此一条没送到（issue #31）。
+# 找不到证书就停下，不悄悄退回临时签名。
+IDENTITY="PostPane Local Signing"
+if ! security find-identity -p codesigning 2>/dev/null | grep -qF "\"$IDENTITY\""; then
+  echo "没找到签名证书「$IDENTITY」，没有打包。先按驿窗项目的说明装好证书再来。" >&2
+  exit 1
+fi
+codesign --force --sign "$IDENTITY" --identifier local.nat.disk-slim "$APP" >/dev/null
 echo "已打包：$APP（提交 $COMMIT）"

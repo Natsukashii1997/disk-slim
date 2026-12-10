@@ -134,6 +134,36 @@ private func allocatedSize(of stat: stat, seen: Set<FileID>, pending: inout Set<
 }
 
 /// 同上，但有任何一处读不了（没权限、读出错）就返回 nil：每日记录用，免得把「没量到」记成 0
+/// 目录里最后修改早于 `cutoff` 的普通文件一共占多少（日志只清旧的那部分，报的数要和真会删的对得上）
+public func allocatedSize(_ url: URL, olderThan cutoff: Date) -> Int64 {
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .totalFileAllocatedSizeKey]
+    guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true }) else { return 0 }
+    var total: Int64 = 0
+    for case let u as URL in e {
+        guard let v = try? u.resourceValues(forKeys: keys), v.isRegularFile == true, let at = v.contentModificationDate, at < cutoff else { continue }
+        total += Int64(v.totalFileAllocatedSize ?? 0)
+    }
+    return total
+}
+
+/// 本用户的程序现在打开着哪些文件
+public enum OpenFiles {
+    /// 查不到（`lsof` 起不来、超时、什么都没输出）时返回 nil，调用方当作在用，不当作没人用（G-39）。
+    /// `lsof` 碰到个别读不了的进程退出码就是 1，有输出就算数
+    public static func list(_ runner: CommandRunner) -> [String]? {
+        let r = runner.run(["/usr/sbin/lsof", "-n", "-w", "-u", String(getuid()), "-Fn"], cwd: nil)
+        let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        return (r.status == 0 || r.status == 1) && !paths.isEmpty ? paths : nil
+    }
+
+    /// 不能清的原因；nil 表示没人在用
+    static func inUse(_ urls: [URL], open: [String]?) -> String? {
+        guard let open else { return "查不到有没有程序在用，先不清" }
+        let roots = urls.flatMap { [$0.path, $0.resolvingSymlinksInPath().path] }
+        return open.contains { p in roots.contains { p == $0 || p.hasPrefix($0 + "/") } } ? "应用开着，退出后再清" : nil
+    }
+}
+
 public func allocatedSizeIfReadable(_ url: URL) -> Int64? {
     var failed = false
     var pending = Set<FileID>()

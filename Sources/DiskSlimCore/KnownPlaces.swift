@@ -18,10 +18,14 @@ public struct Place {
     public let keepNewest: Bool
     /// 记最近一次用过的时间（虚拟机）：一个月没用才问用户
     public let trackUse: Bool
+    /// 有程序打开着里面的文件就先不清（应用缓存：应用开着时删会丢正在写的东西）
+    public let onlyWhenIdle: Bool
+    /// 只算、只清这么多天以前的文件（日志）
+    public let olderThanDays: Int?
 
     public init(_ category: String, _ title: String, _ paths: [String], risk: Risk, suggested: Bool = false,
                 cleanup: Cleanup = .none, detail: String, perChild: Bool = false, busyWhen: [Busy] = [],
-                keepNewest: Bool = false, trackUse: Bool = false) {
+                keepNewest: Bool = false, trackUse: Bool = false, onlyWhenIdle: Bool = false, olderThanDays: Int? = nil) {
         self.category = category
         self.title = title
         self.paths = paths
@@ -33,10 +37,23 @@ public struct Place {
         self.busyWhen = busyWhen
         self.keepNewest = keepNewest
         self.trackUse = trackUse
+        self.onlyWhenIdle = onlyWhenIdle
+        self.olderThanDays = olderThanDays
+    }
+
+    /// 应用缓存：只收删了会自动重新生成、里面没有登录状态和用户内容的（登录状态在 `Application Support`，不在这里）。
+    /// 没收进来的不猜，由全盘盘点列成「清单外的大目录」
+    static func cache(_ title: String, _ path: String, _ detail: String = "下次打开会重新生成") -> Place {
+        Place(Category.appCache, title, [path], risk: .safe, suggested: true, cleanup: .remove, detail: detail, onlyWhenIdle: true)
     }
 }
 
 public enum KnownPlaces {
+    /// 删 7 天前的插件日志。主目录用 `$HOME`：命令写死在表里，`SafetyGuard` 按整条命令比对
+    static let logDays = 7
+    static let pruneClaudeLogs = ["/bin/sh", "-c",
+                                  "exec /usr/bin/find \"$HOME/Library/Caches/claude-cli-nodejs\" -xdev -type f -mtime +\(logDays) -delete"]
+
     public static let all: [Place] = [
         // 安全：可再生，默认勾选
         // npm、pnpm、pip 的 busyWhen 只认「正在装依赖」的子命令（含别名）：本机常年挂着几十个 `npm exec …` 起的 MCP 服务，
@@ -63,6 +80,22 @@ public enum KnownPlaces {
               cleanup: .command(["pip3", "cache", "purge"]), detail: "下次安装时会重新下载",
               busyWhen: [Busy("pip", ["install", "download", "wheel"])]),
 
+        // 应用缓存和旧日志（issue #31，2026-12-10 手工清理时逐个核过）
+        .cache("豆包办公缓存", "Library/Caches/DoubaoWork"),
+        .cache("豆包浏览器缓存", "Library/Caches/Doubao"),
+        .cache("ima 缓存", "Library/Caches/com.tencent.imamac"),
+        .cache("Chrome 缓存", "Library/Caches/Google/Chrome"),
+        .cache("测试用 Chrome 缓存", "Library/Caches/Google/Chrome-headless"),
+        .cache("Codex 缓存", "Library/Caches/Codex"),
+        .cache("Antigravity 更新包", "Library/Caches/com.google.antigravity/pending", "下次更新会重新下载"),
+        .cache("Manus 更新包", "Library/Caches/manus-updater", "下次更新会重新下载"),
+        .cache("Colima 镜像缓存", "Library/Caches/colima", "下次建虚拟机会重新下载"),
+        .cache("node-gyp 缓存", "Library/Caches/node-gyp", "下次编译原生模块会重新下载"),
+        .cache("临时 Rust 工具链", "Library/Caches/puccinialin", "下次用到会重新下载"),
+        Place(Category.appLog, "Claude 插件日志", ["Library/Caches/claude-cli-nodejs"], risk: .safe, suggested: true,
+              cleanup: .command(pruneClaudeLogs), detail: "只删 \(logDays) 天前的",
+              busyWhen: [Busy("find", ["-delete"])], olderThanDays: logDays), // 上一次还没删完就不重复跑
+
         // 需确认：不默认勾选
         Place(Category.packageCache, "npx 运行过的工具", [".npm/_npx"], risk: .confirm, cleanup: .trash,
               detail: "下次运行会重新下载；有些 MCP 服务正靠它运行，先关掉 Claude、Codex 再清"),
@@ -75,6 +108,8 @@ public enum KnownPlaces {
         // 11-19 那次定的是「这次不动」
         Place(Category.testBrowser, "Puppeteer 浏览器", [".cache/puppeteer"], risk: .confirm, cleanup: .remove,
               detail: "用 Puppeteer 的项目跑测试要用；删了不会自动重新下载，要在项目里运行 npx puppeteer browsers install 装回"),
+        Place(Category.testBrowser, "Camoufox 浏览器", ["Library/Caches/camoufox"], risk: .confirm, cleanup: .remove,
+              detail: "用它的工具不会自动重新下载，要运行 camoufox fetch 装回"),
         Place(Category.backup, "Codex 备份", [".codex/recovery"], risk: .confirm,
               cleanup: .trash, detail: "你自己做的备份", perChild: true, keepNewest: true),
         Place(Category.vm, "Colima 虚拟机", [".colima"], risk: .confirm,
@@ -144,13 +179,16 @@ public struct KnownPlacesScanner {
     let now: Date
     /// 一个目录最近一次变动：它和往下两层里最新的修改时间（认备份的先后）
     let modifiedAt: (URL) -> Date?
+    /// 打开着的文件；nil 表示查不到
+    let openFiles: () -> [String]?
     /// 虚拟机最近一次用：往下三层（Colima 的磁盘文件在 `.colima/_lima/<名>/diffdisk`，开着不重启时只有它在变）
     let useOf: (URL) -> Date?
 
     public init(home: URL, places: [Place] = KnownPlaces.all, minBytes: Int64 = 50 * 1_048_576,
                 sizeOf: @escaping ([URL]) -> Int64 = allocatedSize, now: Date = Date(),
                 modifiedAt: @escaping (URL) -> Date? = { latestModification($0) },
-                useOf: @escaping (URL) -> Date? = { latestModification($0, depth: 3) }) {
+                useOf: @escaping (URL) -> Date? = { latestModification($0, depth: 3) },
+                openFiles: @escaping () -> [String]? = { [] }) {
         self.home = home
         self.places = places
         self.minBytes = minBytes
@@ -158,11 +196,14 @@ public struct KnownPlacesScanner {
         self.now = now
         self.modifiedAt = modifiedAt
         self.useOf = useOf
+        self.openFiles = openFiles
     }
 
     public func scan() -> [Finding] {
         let fm = FileManager.default
         var found: [Finding] = []
+        // 整机只查一次，用到时才查
+        lazy var open = openFiles()
         for place in places {
             // 位置本身或中间某层是符号链接的不看，免得顺着链接把别处的东西列进来
             let urls = place.paths.map { home.appendingPathComponent($0) }
@@ -194,9 +235,15 @@ public struct KnownPlacesScanner {
                                          suggested: suggested, cleanup: place.cleanup))
                 }
             } else {
-                let bytes = sizeOf(urls)
+                let bytes = place.olderThanDays.map { days in urls.reduce(0) { $0 + allocatedSize($1, olderThan: now.addingTimeInterval(-Double(days) * 86_400)) } }
+                    ?? sizeOf(urls)
                 if bytes < minBytes { continue }
                 var detail = place.detail, used: Date?
+                if place.onlyWhenIdle, let reason = OpenFiles.inUse(urls, open: open) {
+                    found.append(Finding(area: .hidden, category: place.category, title: place.title, detail: reason,
+                                         paths: urls.map(\.path), bytes: bytes, risk: place.risk, suggested: false, cleanup: .none))
+                    continue
+                }
                 if place.trackUse {
                     used = urls.compactMap { useOf($0) }.max()
                     if let used {

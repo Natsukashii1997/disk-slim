@@ -37,6 +37,7 @@
 |---|---|---|
 | `history.json` | `OperationLog`、`Batch`、`ItemResult`（在 `Cleaner.swift`） | 每次清理一批的结果，撤销靠它。第三批起逐项落盘：`Batch.unfinished` 为 true 表示还在清或中途断了，照样能撤销。易混：`History.swift` 里只有按上次结果校正勾选的 `applyHistory` |
 | `usage.json` | `UsageLog`、`UsageSample`（`Usage.swift`） | 每天一份可用空间和各位置大小。界面和命令行叫「涨幅」（`growth`、`GrowthPage`），是同一个功能 |
+| `inventory.json` | `InventoryLog`、`Inventory`（`Inventory.swift`） | 最近两天各一份全盘盘点。「清单外的大目录」（`Category.bulk`）从这里来；`limited` 表示盘的时候没有完全磁盘访问权限，不覆盖完整的 |
 | `decisions.json` | `DecisionLog`、`Decisions`（`Decisions.swift`） | 保留、下周再问 |
 | `alerts.json` | `AlertStore`、`AlertState`（`Alerts.swift`） | 提醒开关、每条提醒上次发在哪天、自动清理上次时间 |
 | `memory.json` | `MemoryLog`、`MemoryRecord`（`MemoryRecord.swift`） | 内存曲线、应用最后使用时间、会话忙闲、几个「别问」 |
@@ -45,7 +46,7 @@
 | 版本、提交号 | `AppBuild`、Info.plist 的 `DiskSlimCommit`、`DiskSlimBuiltAt` | `scripts/bundle.sh` 打包时写进；工作区有没提交的改动时提交号后面带「-改动未提交」 |
 | 登录 shell 的 PATH | `LoginShell.path`、`mergedPath`、`ProcessRunner.loginPath`（`System.swift`） | 进程里第一次跑命令时取一次 `<SHELL> -l -c` 的 PATH，接在原 PATH 后面，再补 Homebrew。取不到时和第四批之前一样 |
 
-前五份（不含 `status.json`）的读、坏了留底（`<名字>-damaged-<时间>-<8位>.json.bak`）、加锁写都走 `RecordFile`（`Persistence.swift`），日期一律存 ISO 文本。
+这几份（不含 `status.json`）的读、坏了留底（`<名字>-damaged-<时间>-<8位>.json.bak`）、加锁写都走 `RecordFile`（`Persistence.swift`），日期一律存 ISO 文本。
 
 易混：核心层的 `…Log` / `AlertStore` 是一个 JSON 文件的读写，底下都是 `RecordFile`；应用层的 `Store` 是整个界面的状态，`Store+Memory.swift` 是它的扩展；`store.ui`（`PanelUI`）是面板上现在显示什么（页、勾选、确认框、提示、彩带），`store.mem`（`MemoryPanel`）是内存页的读数和按钮状态。`MemoryUsage` 是内存归属，和 `Usage`（磁盘涨幅）无关。
 

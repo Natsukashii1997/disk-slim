@@ -39,7 +39,8 @@ public struct Doctor {
 
     public func run(now: Date) -> [DoctorCheck] {
         let login = loginPath()
-        return [version(), running(), status(now: now), space()] + records() + [alerts(now: now), loginShell(login)] + tools(login)
+        return [version(), signature(), running(), status(now: now), space(), inventory(now: now)] + records()
+            + [alerts(now: now), loginShell(login)] + tools(login)
     }
 
     func version() -> DoctorCheck {
@@ -53,6 +54,24 @@ public struct Doctor {
         let built = (info[AppBuild.builtAtKey] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
             .map { "，\(BeijingTime.monthDay($0)) \(BeijingTime.hourMinute($0)) 打包" } ?? ""
         return DoctorCheck("已装版本", .ok, "\(v)（提交 \(commit)）\(built)")
+    }
+
+    /// 临时签名每次打包都变，系统当成新应用，通知和完全磁盘访问权限全部作废。2026-11 到 12 月提醒一条没送到，根子在这
+    func signature() -> DoctorCheck {
+        let r = runner.run(["/bin/sh", "-c", "/usr/bin/codesign -dvv \"$1\" 2>&1", "sh", app.path], cwd: nil)
+        if r.status != 0 { return DoctorCheck("应用签名", .warn, "查不到") }
+        return r.output.contains("Signature=adhoc")
+            ? DoctorCheck("应用签名", .bad, "临时签名：每次重装，通知和完全磁盘访问权限都会作废。用 scripts/install.sh 重装一次")
+            : DoctorCheck("应用签名", .ok, "固定签名，重装不丢权限")
+    }
+
+    /// 全盘盘点多久没更新：应用在跑就该每天一份
+    func inventory(now: Date) -> DoctorCheck {
+        guard let at = InventoryLog.standard(home: home).load().latest?.at else {
+            return DoctorCheck("全盘盘点", .warn, "还没盘过，清单外的大目录看不到。应用开着会自己盘，也可以运行 diskslim inventory")
+        }
+        let when = "\(BeijingTime.monthDay(at)) \(BeijingTime.hourMinute(at)) 盘的"
+        return now.timeIntervalSince(at) > 3 * 86_400 ? DoctorCheck("全盘盘点", .warn, "\(when)，超过 3 天了") : DoctorCheck("全盘盘点", .ok, when)
     }
 
     func running() -> DoctorCheck {
@@ -105,6 +124,13 @@ public struct Doctor {
     func alerts(now: Date) -> DoctorCheck {
         let state = AlertStore.standard(home: home).load(readOnly: true)
         let hint = "通知权限用已装的应用查（会弹出 4 条标着「示例」的通知）：/Applications/DiskSlim.app/Contents/MacOS/DiskSlimApp --test-notify"
+        // 这 14 天里低于过 30 GB，就一定该送到过提醒；没送到是坏了，不是「要留意」
+        let quiet = state.deliveredAt.map { BeijingTime.dayNumber(now) - BeijingTime.dayNumber($0) > Self.alertsQuietDays } ?? true
+        let low = Usage.daily(UsageLog.standard(home: home).load(readOnly: true), days: Self.alertsQuietDays, now: now)
+            .filter { $0.freeBytes < Alerts.lowSpaceBytes }.count
+        if quiet, low > 0, state.settings.lowSpace {
+            return DoctorCheck("提醒送达", .bad, "最近 \(Self.alertsQuietDays) 天有 \(low) 天低于 30 GB，一条提醒都没送到。\(hint)")
+        }
         guard let at = state.deliveredAt else {
             return DoctorCheck("提醒送达", .warn, "还没有送达记录（第四批起才记）。\(hint)")
         }
@@ -126,7 +152,7 @@ public struct Doctor {
     func tools(_ login: String?) -> [DoctorCheck] {
         let path = mergedPath(LoginShell.appBasePath, login)
         var seen: [String] = []
-        for p in KnownPlaces.all { if case .command(let args) = p.cleanup, let t = args.first, !seen.contains(t) { seen.append(t) } }
+        for p in KnownPlaces.all { if case .command(let args) = p.cleanup, let t = args.first, !t.hasPrefix("/"), !seen.contains(t) { seen.append(t) } } // 写了绝对路径的是系统自带的，不用找
         return seen.map { tool in
             let r = runner.run(["/usr/bin/env", "PATH=\(path)", "which", tool], cwd: nil)
             let path = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
