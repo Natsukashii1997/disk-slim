@@ -3,15 +3,19 @@ import Foundation
 /// 执行前的最后一道门：不信任传进来的 Finding，按规则重新核对每条路径和命令（docs/PRD.md 第 5 节）。
 /// 只认这几种：
 /// - 移到废纸篓：下载文件夹第一层的项；已知位置表里标为移到废纸篓的路径本身，或逐个子目录清的子项（如 Codex 备份）。
-/// - 直接删除：`<work>/<项目>/.claude/worktrees/<名称>/target`；已知位置表里标为直接删除的路径本身。
-/// - 运行命令：只认已知位置表里写死的命令，而且这一项的路径必须正是表里这条命令对应的路径。
+/// - 直接删除：`<work>/<项目>/.claude/worktrees/<名称>/target`；项目主目录和 Sandbox 里的编译产物（位置规则在 `BuildScanner`）；
+///   已知位置表里标为直接删除的路径本身；做完事留下的两种（证据目录里超出最新 3 份的旧安装包、归档里说好要删的，规则在 `LeftoverScanner`）。
+/// - 运行命令：只认已知位置表里写死的命令，而且这一项的路径必须正是表里这条命令对应的路径；
+///   另加 Codex 自己的删会话命令，只对得上会话目录里的记录文件（是不是子任务由执行前复核再查一遍状态库）。
 /// 路径中间任何一层是符号链接一律拒绝（直接删除时最后一层也不许是链接）：防止删到允许范围以外。
 public struct SafetyGuard {
     let home: URL
     let workRoot: URL
     let places: [Place]
+    let now: () -> Date
 
-    public init(home: URL, workRoot: URL, places: [Place] = KnownPlaces.all) {
+    public init(home: URL, workRoot: URL, places: [Place] = KnownPlaces.all, now: @escaping () -> Date = { Date() }) {
+        self.now = now
         self.home = home
         self.workRoot = workRoot
         self.places = places
@@ -28,6 +32,12 @@ public struct SafetyGuard {
         switch f.cleanup {
         case .none:
             return "这一项没有清理方式"
+        case .remove where f.kind == .oldCopies || f.kind == .archive:
+            if f.paths.contains(where: { hasSymlink($0, under: home) }) { return "路径里有符号链接" }
+            return LeftoverScanner.refusal(f.paths, home: home, now: now())
+        case .command(let c) where f.kind == .codexSubtasks || c == CodexSubtasks.command:
+            guard f.kind == .codexSubtasks, c == CodexSubtasks.command else { return "清理命令和它的位置对不上" }
+            return f.paths.allSatisfy { CodexSubtasks.id(of: $0, home: home) != nil } ? nil : "不是 Codex 会话目录里的记录"
         case .trash:
             if !f.paths.allSatisfy({ isDownloadsItem($0) || isPerChildItem($0) || isPlacePath($0, .trash) }) {
                 return "不在允许移到废纸篓的位置"
@@ -41,17 +51,31 @@ public struct SafetyGuard {
             }
             return linked ? "路径中间有符号链接" : nil
         case .remove:
-            if !f.paths.allSatisfy({ isWorktreeTarget($0) || isPlacePath($0, .remove) }) {
+            func isBuild(_ p: String) -> Bool {
+                BuildScanner.allows(p, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: p))
+            }
+            if !f.paths.allSatisfy({ isWorktreeTarget($0) || isBuild($0) || isPlacePath($0, .remove) }) {
                 return "不在允许直接删除的位置"
             }
             let linked = f.paths.contains { p in
-                isWorktreeTarget(p) ? hasSymlink(p, under: workRoot) : hasSymlink(p, under: home)
+                let inWork = p.hasPrefix(workRoot.standardizedFileURL.path + "/")
+                return hasSymlink(p, under: inWork && (isWorktreeTarget(p) || isBuild(p)) ? workRoot : home)
             }
             return linked ? "路径里有符号链接" : nil
         case .command(let c):
             guard let place = places.first(where: { $0.cleanup == .command(c) }) else { return "不认识的清理命令" }
+            if f.paths.contains(where: { hasSymlink($0, under: home) }) { return "路径里有符号链接" }
             let expected = Set(place.paths.map { parts(home.appendingPathComponent($0).path) })
             return Set(f.paths.map(parts)) == expected ? nil : "清理命令和它的位置对不上"
+        }
+    }
+
+    /// 这一项要先确认没有程序打开着里面的文件
+    public func mustBeIdle(_ f: Finding) -> Bool {
+        places.contains { place in
+            place.onlyWhenIdle && place.cleanup == f.cleanup && place.paths.contains { root in
+                f.paths.contains { parts($0) == parts(home.appendingPathComponent(root).path) }
+            }
         }
     }
 

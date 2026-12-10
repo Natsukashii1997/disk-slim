@@ -92,14 +92,19 @@ public enum Alerts {
     }
 
     /// 现在该发哪些提醒。`free` 为 nil（读不到磁盘）时不判断空间；`cards` 为 nil（还没扫描）时不发周报。
-    public static func due(now: Date, free: Int64?, samples: [UsageSample], cards: [WeeklyCard]?, state: AlertState) -> [Alert] {
+    /// `cleanable` 是一键能清掉的，`swap` 是内存借走的硬盘，`grown` 是盘点里清单外一天涨了很多的目录：提醒里直接说清怎么办
+    public static func due(now: Date, free: Int64?, samples: [UsageSample], cards: [WeeklyCard]?, state: AlertState,
+                           cleanable: Int64 = 0, swap: Int64 = 0, grown: [UsageChange] = []) -> [Alert] {
         let today = BeijingTime.dayKey(now)
         let s = state.settings
         var list: [Alert] = []
 
         if s.lowSpace, let free, free < lowSpaceBytes, state.sent["lowSpace"] != today {
-            list.append(Alert(key: "lowSpace", day: today, title: "磁盘只剩 \(formatBytes(free))",
-                              body: "低于 30 GB 了。点侧边的扫帚浮游兽，看看能清什么。"))
+            list.append(Alert(key: "lowSpace", day: today, title: "磁盘只剩 \(formatBytes(free))", body: lowSpaceBody(cleanable: cleanable, swap: swap)))
+        }
+        // 今天提醒过了还在往下掉，快用光时（写文件会开始失败）再催一次；不和上面那条同时发
+        if s.lowSpace, let free, free < dangerBytes, state.sent["lowSpace"] == today, state.sent["danger"] != today {
+            list.append(Alert(key: "danger", day: today, title: "磁盘快满了，只剩 \(formatBytes(free))", body: lowSpaceBody(cleanable: cleanable, swap: swap)))
         }
 
         // 今天的记录和昨天的比；位置变化超过 10 GB 才提醒。「其他」不是被跟踪的位置；
@@ -115,6 +120,14 @@ public enum Alerts {
             }
         }
 
+        // 清单外的目录也一样：一天涨了 10 GB 以上
+        if s.growth {
+            for c in grown where c.delta > growthBytes && state.sent["growth|" + c.name] != today {
+                list.append(Alert(key: "growth|" + c.name, day: today, title: "\(c.name) 一天涨了 \(formatBytes(c.delta))",
+                                  body: "和昨天的全盘盘点比。点侧边的扫帚浮游兽 › 涨幅，看看是谁。"))
+            }
+        }
+
         // 最近一个周五 18:00 之后还没发过就发（周六才打开应用也能补上），没有要决定的就不打扰
         if s.weekly, let cards, !cards.isEmpty {
             let friday = BeijingTime.dayKey(Weekly.lastReport(atOrBefore: now))
@@ -125,6 +138,16 @@ public enum Alerts {
             }
         }
         return list
+    }
+
+    /// 低于 10 GB 再催一次
+    public static let dangerBytes: Int64 = 10 * 1_073_741_824
+
+    static func lowSpaceBody(cleanable: Int64, swap: Int64) -> String {
+        var parts: [String] = []
+        if cleanable >= 1_073_741_824 { parts.append("点侧边的扫帚浮游兽，一键能清 \(formatBytes(cleanable))。") }
+        if swap >= Finding.swapAskBytes { parts.append("内存借走了 \(formatBytes(swap)) 硬盘，重启电脑就能拿回来。") }
+        return parts.isEmpty ? "点侧边的扫帚浮游兽，看看是谁占着。" : parts.joined()
     }
 
     /// 自动清理两次之间至少隔多久：postpane 这类项目一天能涨 50 GB，每天一次压不住
@@ -159,6 +182,6 @@ public enum Alerts {
 
     /// 自动清理只动「看不见的」里安全、默认勾选的项（缓存、可再生的构建产物）；下载文件夹里的用户文件一律不动
     public static func autoCleanPicks(_ findings: [Finding]) -> [Finding] {
-        findings.filter { $0.area == .hidden && $0.risk == .safe && $0.suggested && $0.cleanup.runnable }
+        findings.filter { $0.area == .hidden && $0.risk == .safe && $0.suggested && $0.cleanup.runnable && !$0.irreplaceable }
     }
 }

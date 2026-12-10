@@ -6,7 +6,7 @@ import Foundation
 /// 外加 2 小时内没编译过。
 /// - 已落地（PR 已合并且停在合并时的提交，或者当前提交已在 main 里）、没有未提交的改动：安全、默认勾选，可以自动清理。
 /// - 其余没在用的（PR 还没合并，或有未提交的改动）：也默认勾选（2026-11-18 常浩定，issue #4），但标成需确认，自动清理不碰。
-/// 项目主仓库根目录的 `target/` 不在扫描范围内；路径里有符号链接的 worktree 直接跳过。
+/// 项目主目录的 `target/` 归 `BuildScanner`（issue #31 起）；路径里有符号链接的 worktree 直接跳过。
 public struct WorktreeScanner {
     let workRoot: URL
     let now: Date
@@ -24,7 +24,8 @@ public struct WorktreeScanner {
         let fm = FileManager.default
         let projects = ((try? fm.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        let processes = runner.run(["ps", "-axo", "command"], cwd: nil).output
+        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
+        let processes = ps.output, psFailed = ps.status != 0 || ps.output.isEmpty
         let openPaths = Self.openPaths(runner)
         var found: [Finding] = []
 
@@ -43,6 +44,7 @@ public struct WorktreeScanner {
                 let target = wt.appendingPathComponent("target")
                 var reasons = blockers(wt: wt, target: target)
                 reasons += Self.inUse(wt, target: target, locked: locked, openPaths: openPaths, processes: processes, now: now)
+                if psFailed { reasons.append("查不到有没有在编译") }
                 let title = "\(project.lastPathComponent) · \(wt.lastPathComponent)"
                 let built = BeijingTime.monthDay(Self.lastBuilt(target) ?? now)
                 let landed = landedReason(wt, merged: merged)
@@ -102,41 +104,38 @@ public struct WorktreeScanner {
     }
 
     /// 「正在用」：扫描时和执行前复核都用。返回原因，空表示没在用
-    public static func inUse(_ wt: URL, target: URL, locked: [String: String], openPaths: [String], processes: String, now: Date) -> [String] {
+    public static func inUse(_ wt: URL, target: URL, locked: [String: String]?, openPaths: [String]?, processes: String, now: Date) -> [String] {
         var reasons: [String] = []
-        if let why = locked[wt.path] ?? locked[wt.resolvingSymlinksInPath().path] {
+        if locked == nil { reasons.append("查不到 worktree 锁没锁") }
+        if let locked, let why = locked[wt.path] ?? locked[wt.resolvingSymlinksInPath().path] {
             reasons.append(why.isEmpty ? "worktree 被锁住了" : "worktree 被锁住了（\(why)）")
         }
         if cargoBusy(target) { reasons.append("正在编译") }
         let prefixes = [wt.path, wt.resolvingSymlinksInPath().path]
-        if openPaths.contains(where: { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }) || busy(wt, processes: processes) {
+        if openPaths == nil { reasons.append(unknownUse) }
+        if (openPaths ?? []).contains(where: { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }) || busy(wt, processes: processes) {
             reasons.append("有程序在里面运行")
         }
         if recentlyBuilt(target, now: now) { reasons.append(recentlyBuiltReason) }
         return reasons
     }
 
-    /// 所有进程的工作目录和可执行文件路径（`lsof -d cwd,txt`）。`cargo run` 起的程序命令行里是相对路径，只能这样认出来
-    public static func openPaths(_ runner: CommandRunner) -> [String] {
-        runner.run(["/usr/sbin/lsof", "-n", "-d", "cwd,txt", "-Fn"], cwd: nil).output
-            .split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+    /// 所有进程的工作目录和可执行文件路径（`lsof -d cwd,txt`）。`cargo run` 起的程序命令行里是相对路径，只能这样认出来。
+    /// 超时、起不来时返回 nil：调用方一律当作在用，不当作没人用（L-19）。每次都现查，不缓存：缓存的那一会儿里启动的程序认不出来
+    public static func openPaths(_ runner: CommandRunner) -> [String]? {
+        let r = runner.run(["/usr/sbin/lsof", "-n", "-d", "cwd,txt", "-Fn"], cwd: nil)
+        let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        // 正常时至少会列出它自己：空的也是没查到；退出码不是 0 是没列全（见 `OpenFiles.list`）
+        return r.status == 0 && !paths.isEmpty ? paths : nil
     }
-
-    /// 同一批清理的复核里一分钟内复用上一次的 lsof 结果（整机跑一次 1–2 秒）
-    public static func recentOpenPaths(_ runner: CommandRunner, now: Date = Date()) -> [String] {
-        lsofCache.lock.lock(); defer { lsofCache.lock.unlock() }
-        if let (at, paths) = lsofCache.value, now.timeIntervalSince(at) < 60, now >= at { return paths }
-        let paths = openPaths(runner)
-        lsofCache.value = (now, paths)
-        return paths
-    }
-
-    final class LsofCache: @unchecked Sendable { let lock = NSLock(); var value: (Date, [String])? }
-    static let lsofCache = LsofCache()
+    static let unknownUse = "查不到有没有程序在用"
 
     /// `git worktree list --porcelain` 里被锁住的 worktree：路径 → 锁的原因（不解析里面的 pid，有锁就算在用）
-    public static func lockedWorktrees(_ project: URL, runner: CommandRunner) -> [String: String] {
-        let out = runner.run(["git", "--no-optional-locks", "-C", project.path, "worktree", "list", "--porcelain"], cwd: nil).output
+    /// 没查成返回 nil（退出码不是 0，或一个 worktree 都没列出来：正常时至少有主目录自己）：不知道锁没锁，当作锁着（L-19）
+    public static func lockedWorktrees(_ project: URL, runner: CommandRunner) -> [String: String]? {
+        let r = runner.run(["git", "--no-optional-locks", "-C", project.path, "worktree", "list", "--porcelain"], cwd: nil)
+        guard r.status == 0, r.output.hasPrefix("worktree ") else { return nil }
+        let out = r.output
         var result: [String: String] = [:], current: String?
         for line in out.split(separator: "\n", omittingEmptySubsequences: false) {
             if line.hasPrefix("worktree ") { current = String(line.dropFirst("worktree ".count)) }
@@ -254,6 +253,11 @@ public struct WorktreeScanner {
         }
     }
 
+    /// 这一行进程跑的是不是某个程序（按第一个词的文件名认，不按整行里提没提到）
+    static func runs(_ line: Substring, _ tool: String) -> Bool {
+        line.split(separator: " ", maxSplits: 1).first.map { $0 == tool || $0.hasSuffix("/" + tool) } ?? false
+    }
+
     /// 命令行里出现了这个路径本身（后面紧跟「/」、空白或行尾），`/a/wt` 不算提到 `/a/wt-building`
     static func mentions(_ line: String, _ path: String) -> Bool {
         var from = line.startIndex
@@ -264,6 +268,7 @@ public struct WorktreeScanner {
         return false
     }
 
-    /// `target/` 往下三层里最新的修改时间。cargo 增量编译改的是 `target/debug/deps/*` 这一层的文件（L-06）。
-    static func lastBuilt(_ target: URL) -> Date? { latestModification(target, depth: 3) }
+    /// `target/` 往下五层里最新的修改时间。cargo 增量编译改的是 `target/debug/deps/*`（L-06），
+    /// 构建脚本生成的在 `target/debug/build/<包>/out/` 里，第五层
+    static func lastBuilt(_ target: URL) -> Date? { latestModification(target, depth: 5) }
 }

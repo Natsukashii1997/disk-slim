@@ -134,6 +134,36 @@ private func allocatedSize(of stat: stat, seen: Set<FileID>, pending: inout Set<
 }
 
 /// 同上，但有任何一处读不了（没权限、读出错）就返回 nil：每日记录用，免得把「没量到」记成 0
+/// 目录里最后修改早于 `cutoff` 的普通文件一共占多少（日志只清旧的那部分，报的数要和真会删的对得上）
+public func allocatedSize(_ url: URL, olderThan cutoff: Date) -> Int64 {
+    let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .totalFileAllocatedSizeKey]
+    guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true }) else { return 0 }
+    var total: Int64 = 0
+    for case let u as URL in e {
+        guard let v = try? u.resourceValues(forKeys: keys), v.isRegularFile == true, let at = v.contentModificationDate, at < cutoff else { continue }
+        total += Int64(v.totalFileAllocatedSize ?? 0)
+    }
+    return total
+}
+
+/// 本用户的程序现在打开着哪些文件
+public enum OpenFiles {
+    /// 查不到（`lsof` 起不来、超时、什么都没输出）时返回 nil，调用方当作在用，不当作没人用（G-39）。
+    /// 退出码 1 是有进程没读到，输出不全，也算查不到。本机正常时是 0（2026-12-11 实测 633 个进程、5 万行，连跑三次都是 0）
+    public static func list(_ runner: CommandRunner) -> [String]? {
+        let r = runner.run(["/usr/sbin/lsof", "-n", "-w", "-u", String(getuid()), "-Fn"], cwd: nil)
+        let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        return r.status == 0 && !paths.isEmpty ? paths : nil
+    }
+
+    /// 不能清的原因；nil 表示没人在用
+    static func inUse(_ urls: [URL], open: [String]?) -> String? {
+        guard let open else { return "查不到有没有程序在用，先不清" }
+        let roots = urls.flatMap { [$0.path, $0.resolvingSymlinksInPath().path] }
+        return open.contains { p in roots.contains { p == $0 || p.hasPrefix($0 + "/") } } ? "应用开着，退出后再清" : nil
+    }
+}
+
 public func allocatedSizeIfReadable(_ url: URL) -> Int64? {
     var failed = false
     var pending = Set<FileID>()
@@ -223,17 +253,23 @@ func execute(_ executable: URL, _ args: [String], env: [String: String], cwd: UR
     p.standardError = FileHandle.nullDevice
     p.standardInput = FileHandle.nullDevice
     do { try p.run() } catch { return (127, "") }
-    // 在后台读完输出，避免输出塞满管道卡死；主线等读完或超时
+    // 在后台读完输出，避免输出塞满管道卡死；主线等读完或超时。
+    // 单开线程，不用系统公用的线程池：同时跑的命令多到把池子占满时，读的活排不上，所有命令一起等到超时（2026-12-10 测试里碰到）
     var data = Data()
     let done = DispatchGroup()
     done.enter()
-    DispatchQueue.global().async {
+    Thread.detachNewThread {
         data = out.fileHandleForReading.readDataToEndOfFile()
         done.leave()
     }
     if done.wait(timeout: .now() + timeout) == .timedOut {
-        p.terminate()
-        _ = done.wait(timeout: .now() + 2)
+        // 命令自己是一个进程组的头：整组结束，不留下它开的子进程接着跑、占着输出管道。两秒不肯走就强制结束
+        let group = p.processIdentifier
+        kill(-group, SIGTERM)
+        if done.wait(timeout: .now() + 2) == .timedOut {
+            kill(-group, SIGKILL)
+            _ = done.wait(timeout: .now() + 2)
+        }
         return (124, "")
     }
     p.waitUntilExit()

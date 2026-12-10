@@ -121,6 +121,13 @@ final class Store: ObservableObject {
     /// 每次扫描加一；扫描结果回来时代次不对就丢掉（清理后的新扫描要盖过清理前发起的旧扫描）
     private var scanGeneration = 0
 
+    /// 正在后台盘点全盘（约 1 分钟），不挡扫描和清理
+    private var takingInventory = false
+    /// 一小时内不连着盘：超时没量成的不会写记录，靠这个挡住
+    private var inventoryTriedAt = Date.distantPast
+    /// 最近两份盘点：涨幅页和提醒用
+    @Published var inventory = InventoryRecord()
+
     /// 正在扫描或清理时，清理和撤销按钮都不能点
     var busy: Bool { scanning || working }
 
@@ -139,6 +146,7 @@ final class Store: ObservableObject {
         samples = usageLog.load(readOnly: readOnly)
         decisions = decisionLog.load(readOnly: readOnly)
         alertState = alertStore.load(readOnly: readOnly)
+        inventory = InventoryLog.standard(home: home).load()
         // 停机这段时间里谁用过记不到：从这次启动重新看满 4 小时再挑（审查中 3）
         if !readOnly { mem.record.restarted(at: Date()) }
         if !readOnly { Store.main = self }
@@ -192,8 +200,35 @@ final class Store: ObservableObject {
                 self.recordUsage(r)
                 self.checkAlerts()
                 self.autoCleanIfDue()
+                self.takeInventoryIfStale()
             }
         }
+    }
+
+    /// 盘点旧了就在后台重盘，盘完再扫一次，把清单外的大目录换成新的。调试版、离屏截图不盘
+    private func takeInventoryIfStale() {
+        guard alertsActive, !takingInventory, Date().timeIntervalSince(inventoryTriedAt) >= 3600,
+              InventoryRules.isStale(inventory.latest, attemptedAt: inventory.attemptedAt, free: disk?.availableBytes, now: Date()) else { return }
+        takingInventory = true
+        inventoryTriedAt = Date()
+        let home = home
+        Task.detached(priority: .background) {
+            let ok = Scan(home: home).takeInventory()
+            let record = InventoryLog.standard(home: home).load()
+            await MainActor.run {
+                self.takingInventory = false
+                guard ok else { return }
+                self.inventory = record
+                self.scan()
+            }
+        }
+    }
+
+    /// 清单外一天涨了很多的目录（给提醒用，名字写成 `~/…`）。两份盘点隔了一天以上的不算「一天」
+    private var grownOutside: [UsageChange] {
+        guard let old = inventory.previous, let new = inventory.latest, BeijingTime.dayNumber(new.at) == BeijingTime.dayNumber(Date()),
+              BeijingTime.dayNumber(new.at) - BeijingTime.dayNumber(old.at) == 1 else { return [] }
+        return InventoryRules.growth(old, new, home: home, minBytes: Alerts.growthBytes)
     }
 
     /// 只在真实扫描完成后记（不放进 apply：离屏截图也会调 apply）
@@ -239,7 +274,9 @@ final class Store: ObservableObject {
         guard alertsActive else { return }
         let now = Date()
         let due = Alerts.due(now: now, free: disk?.availableBytes, samples: samples,
-                             cards: report == nil ? nil : cards, state: alertState)
+                             cards: report == nil ? nil : cards, state: alertState,
+                             cleanable: total(findings(.picked).filter { $0.cleanup != .trash }),
+                             swap: report?.findings.first { $0.kind == .swap }?.bytes ?? 0, grown: grownOutside)
         var state = alertState
         // 只有系统确实收下了才记「已发」：权限被拒时不记，打开权限后还能补发
         for a in due where !pendingAlerts.contains(a.key) {
@@ -326,7 +363,7 @@ final class Store: ObservableObject {
     /// 自动清理（默认关）：可用低于 60 GB、离上次至少 2 小时时，只清「看不见的」里安全、默认勾选的项；下载文件夹不动
     func autoCleanIfDue() {
         // 用户正在确认清理、或者刚清完还能撤销时不插队，下一轮再说（这时不记今天已跑）
-        guard Alerts.mayAutoCleanNow(active: alertsActive, busy: busy, confirming: ui.confirming != nil,
+        guard Alerts.mayAutoCleanNow(active: alertsActive, busy: busy, confirming: ui.confirming != nil || panelOpen, // 面板开着时用户可能正在看清单
                                      undoOffered: ui.toast?.canUndo == true, hasReport: report != nil,
                                      now: Date(), free: disk?.availableBytes, state: alertState),
               let r = report else { return }
@@ -455,7 +492,8 @@ final class Store: ObservableObject {
         }
         working = true
         ui.toast = nil
-        let cleaner = cleaner
+        // 只有确认页的按钮走到这里：删了找不回的这时才放行
+        let cleaner = Scan(home: home).cleaner(userConfirmed: true)
         Task.detached {
             let batch = cleaner.clean(list)
             await MainActor.run {

@@ -120,13 +120,15 @@ public struct Cleaner {
     let availableSpace: (URL) -> Int64?
     /// 执行前按规则再判一次（扫描和清理之间可能过了很久）；返回不清的原因，nil 表示照常清
     let recheck: (Finding) -> String?
+    /// 用户刚在确认页点了。没有它，删了找不回的一律不删：自动清理、命令行就算哪天挑错了也过不了这一道
+    let userConfirmed: Bool
     /// 沙盒自测时关掉：清理命令作用在真实电脑上，不受 --home 影响
     let allowCommands: Bool
 
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
                 log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
                 availableSpace: @escaping (URL) -> Int64? = { diskStatus(of: $0)?.availableBytes },
-                recheck: @escaping (Finding) -> String? = { _ in nil }, allowCommands: Bool = true) {
+                recheck: @escaping (Finding) -> String? = { _ in nil }, allowCommands: Bool = true, userConfirmed: Bool = false) {
         self.safety = safety
         self.runner = runner
         self.trasher = trasher
@@ -135,6 +137,7 @@ public struct Cleaner {
         self.availableSpace = availableSpace
         self.recheck = recheck
         self.allowCommands = allowCommands
+        self.userConfirmed = userConfirmed
     }
 
     /// 逐项执行，每清完一项写一次操作记录。不允许的、已经不在的、正在使用的、复核不通过的都跳过，不会中断其他项。
@@ -151,8 +154,9 @@ public struct Cleaner {
         }
         let availableBefore = availableSpace(safety.home)
         clearStaging()
-        let processes = runner.run(["ps", "-axo", "command"], cwd: nil).output
-        let openPaths = findings.contains { $0.cleanup == .remove } ? WorktreeScanner.openPaths(runner) : []
+        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
+        // 没查成：不知道谁在跑，凡是要看有没有人在用的都跳过（L-19）
+        let processes = ps.status == 0 && !ps.output.isEmpty ? ps.output : nil
         let meter = newMeter()
         // 逐项落盘：先记一条「进行中」，每清完一项写一次，最后去掉「进行中」。
         // 中途崩溃、被强退、断电时，已经移到废纸篓的也记着、能撤销。每次都在锁里重读再替换，不覆盖别的进程同时写的记录。
@@ -166,7 +170,14 @@ public struct Cleaner {
         }
         persist()
         for f in findings {
-            batch.items.append(clean(f, processes: processes, openPaths: openPaths, meter: meter))
+            // 删了找不回的：动手前先记下要删哪些，中途崩了也看得出删过什么
+            if f.irreplaceable {
+                batch.items.append(ItemResult(title: f.title, paths: f.paths, cleanup: f.cleanup, outcome: .failed,
+                                              message: "开始删了，没删完就断了", trashedBytes: 0, freedBytes: 0, trashed: [:]))
+                persist()
+                batch.items.removeLast()
+            }
+            batch.items.append(clean(f, processes: processes, meter: meter))
             persist()
         }
         batch.unfinished = nil
@@ -204,21 +215,23 @@ public struct Cleaner {
         for name in (try? fm.contentsOfDirectory(atPath: staging.path)) ?? [] where UUID(uuidString: name) != nil {
             let u = staging.appendingPathComponent(name)
             let mtime = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate] as? Date) ?? now
-            if now.timeIntervalSince(mtime) >= 3600 { try? fm.removeItem(at: u) }
+            if now.timeIntervalSince(mtime) >= 3600 { try? removeEvenReadOnly(u) }
         }
     }
 
-    private func clean(_ f: Finding, processes: String, openPaths: [String], meter: SizeMeter) -> ItemResult {
+    private func clean(_ f: Finding, processes: String?, meter: SizeMeter) -> ItemResult {
         func result(_ outcome: Outcome, _ message: String, trashedBytes: Int64 = 0, freedBytes: Int64 = 0,
                     trashed: [String: String] = [:]) -> ItemResult {
             ItemResult(title: f.title, paths: f.paths, cleanup: f.cleanup, outcome: outcome, message: message,
                        trashedBytes: trashedBytes, freedBytes: freedBytes, trashed: trashed)
         }
 
+        if f.irreplaceable && !userConfirmed { return result(.failed, "拒绝执行：删了找不回的，只有在确认页点了才删") }
         if let reason = safety.refusal(for: f) { return result(.failed, "拒绝执行：\(reason)") }
         if let reason = recheck(f) { return result(.skipped, reason) }
-        let lines = processes.split(separator: "\n")
+        let lines = (processes ?? "").split(separator: "\n")
         let markers = safety.busyMarkers(for: f)
+        if processes == nil, !markers.isEmpty || f.cleanup == .remove { return result(.skipped, "查不到有没有程序在用，这次先不清") }
         if !markers.isEmpty, lines.contains(where: { line in markers.contains { $0.running(in: line) } }) {
             return result(.skipped, "相关程序正在运行，这次先不清")
         }
@@ -245,14 +258,23 @@ public struct Cleaner {
         case .remove:
             let existing = urls.filter { fm.fileExists(atPath: $0.path) }
             if existing.isEmpty { return result(.skipped, "已经不在了") }
+            // 每一项删之前现查，不用整批开头那一次的：前面几项可能删了好几分钟
+            guard let openPaths = WorktreeScanner.openPaths(runner) else { return result(.skipped, "查不到有没有程序在用，这次先不删") }
             let busy = existing.contains { u in
                 let paths = [u.path, u.resolvingSymlinksInPath().path]
                 return lines.contains { line in paths.contains { line.contains($0) } }
                     || openPaths.contains { p in paths.contains { p == $0 || p.hasPrefix($0 + "/") } }
             }
             if busy { return result(.skipped, "有程序正在使用，这次先不删") }
-            var bytes: Int64 = 0
+            var bytes: Int64 = 0, inUse = 0
+            // 这几类里打开着普通文件也算在用，上面那次只看得到工作目录和可执行文件
+            let checkEach = f.irreplaceable || safety.mustBeIdle(f)
             for u in existing {
+                // 前面几份可能删了好几分钟：每一份动手前都重查一遍，打开着的、查不到的跳过这一份
+                if checkEach, OpenFiles.inUse([u], open: OpenFiles.list(runner)) != nil {
+                    inUse += 1
+                    continue
+                }
                 // 拿住 cargo 的锁再挪走：这期间开始的编译会等一下，不会往里写；拿不到就是正在编译
                 guard let locks = WorktreeScanner.holdCargoLocks(u) else {
                     return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
@@ -267,7 +289,7 @@ public struct Cleaner {
                 if moved { WorktreeScanner.release(locks) }
                 defer { if !moved { WorktreeScanner.release(locks) } }
                 do {
-                    try fm.removeItem(at: moved ? staged : u)
+                    try removeEvenReadOnly(moved ? staged : u)
                     meter.confirm(measurement)
                     bytes += measurement.bytes
                 } catch {
@@ -275,10 +297,13 @@ public struct Cleaner {
                     return result(.failed, "删除失败：\(u.lastPathComponent)\(left)", freedBytes: bytes)
                 }
             }
-            return result(.done, "已删除（可再生，不能撤销）", freedBytes: bytes)
+            if inUse == existing.count { return result(.skipped, "有程序打开着，或查不到有没有，这次先不删") }
+            return result(.done, (f.irreplaceable ? "已删除（不能撤销）" : "已删除（可再生，不能撤销）") + (inUse > 0 ? "，\(inUse) 个有程序打开着没删" : ""),
+                          freedBytes: bytes)
 
         case .command(let args):
             if !allowCommands { return result(.skipped, "沙盒模式不运行清理命令（它会作用在真实电脑上）") }
+            if f.kind == .codexSubtasks { return cleanSubtasks(f, args, result: { result($0, $1, freedBytes: $2) }) }
             let beforeMeter = newMeter()
             let before = urls.reduce(Int64(0)) { $0 + beforeMeter.size($1) }
             let r = runner.run(args, cwd: nil)
@@ -291,6 +316,46 @@ public struct Cleaner {
 
         case .none:
             return result(.failed, "这一项没有清理方式")
+        }
+    }
+
+    /// 一份一份交给 Codex 自己的命令删；连着三份不成就停，不硬删文件
+    private func cleanSubtasks(_ f: Finding, _ args: [String], result: (Outcome, String, Int64) -> ItemResult) -> ItemResult {
+        var freed: Int64 = 0, done = 0, failed = 0, streak = 0
+        for path in f.paths {
+            guard FileManager.default.fileExists(atPath: path), let id = CodexSubtasks.id(of: path, home: safety.home) else { continue }
+            // 一批要删几分钟，每份删之前重查一遍：这期间又用过的、成了别人上级的、有程序打开着的（或查不到的）不删
+            guard CodexSubtasks.eligible(home: safety.home, runner: runner, now: Date()).contains(where: { $0.path == path }),
+                  OpenFiles.inUse([URL(fileURLWithPath: path)], open: OpenFiles.list(runner)) == nil else { continue }
+            let bytes = newMeter().size(URL(fileURLWithPath: path))
+            _ = runner.run(args + [id], cwd: nil)
+            // 以文件还在不在为准：命令超时、报错但其实删掉了的，要照实算删了
+            if !FileManager.default.fileExists(atPath: path) {
+                freed += bytes
+                done += 1
+                streak = 0
+            } else {
+                failed += 1
+                streak += 1
+                if streak >= 3 { break }
+            }
+        }
+        if failed > 0 { return result(.failed, "删了 \(done) 份，\(failed) 份没删成\(streak >= 3 ? "，已停下" : "")", freed) }
+        return done == 0 ? result(.skipped, "已经不在了，或又在用了", 0) : result(.done, "已删除 \(done) 份子任务记录（不能撤销）", freed)
+    }
+
+    /// 里面有只读目录时（旧的发布版本常这样设）先给目录加上写权限再删。只动要删的这棵树里的真目录，不跟着链接走
+    private func removeEvenReadOnly(_ u: URL) throws {
+        let fm = FileManager.default
+        do { try fm.removeItem(at: u) } catch {
+            func unlock(_ d: URL) {
+                var st = stat()
+                guard lstat(d.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return }
+                if st.st_mode & S_IWUSR == 0 || st.st_mode & S_IXUSR == 0 { chmod(d.path, st.st_mode | S_IRWXU) }
+                for name in (try? fm.contentsOfDirectory(atPath: d.path)) ?? [] { unlock(d.appendingPathComponent(name)) }
+            }
+            unlock(u)
+            try fm.removeItem(at: u)
         }
     }
 

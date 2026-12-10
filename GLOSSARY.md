@@ -11,6 +11,7 @@
 | 分组 | `Finding.category` | 界面按它分组的中文名，如「安装包」「包管理器缓存」。分组名只在 `Kind.swift` 的 `Category` 里写一遍；判断「这一项是什么」用 `Finding.kind`，不拿文案去比，给人看的名字（`friendlyName`、`pickedLabel`、`Usage.partName`）都从它派生，`FindingKindTests` 逐字锁着 |
 | 安全 / 需确认 / 只展示 | `Risk.safe` / `.confirm` / `.readOnly` | 风险等级。只展示的任何路径都删不了。易混：标 `safe` 不等于能清，能不能清看 `cleanup` |
 | 怎么清 | `Cleanup.trash` / `.remove` / `.command` / `.none` | 移到废纸篓 / 直接删（只给可再生的目录）/ 跑工具自带的清理命令 / 清不了 |
+| 删了找不回的 | `Finding.irreplaceable` | 旧安装包、归档、Codex 子任务记录：不进废纸篓，只有用户在确认页点了才删 |
 | 默认勾选 | `Finding.suggested` | 扫描规则建议清它。扫描器给初值，之后三道调整：命令找不到（`applyAvailability`）、上次几乎没释放（`applyHistory`）、用户选过保留（`applyDecisions`） |
 | 现在勾着 | `Store.selected` | 用户此刻在界面上勾着的项，初值是所有默认勾选的 |
 | 能不能勾 | `Finding.selectable`（应用层） | 不是只展示、而且有清理方式。易混：核心层另有 `Cleanup.runnable`，意思几乎一样 |
@@ -37,6 +38,7 @@
 |---|---|---|
 | `history.json` | `OperationLog`、`Batch`、`ItemResult`（在 `Cleaner.swift`） | 每次清理一批的结果，撤销靠它。第三批起逐项落盘：`Batch.unfinished` 为 true 表示还在清或中途断了，照样能撤销。易混：`History.swift` 里只有按上次结果校正勾选的 `applyHistory` |
 | `usage.json` | `UsageLog`、`UsageSample`（`Usage.swift`） | 每天一份可用空间和各位置大小。界面和命令行叫「涨幅」（`growth`、`GrowthPage`），是同一个功能 |
+| `inventory.json` | `InventoryLog`、`Inventory`（`Inventory.swift`） | 最近两天各一份全盘盘点。「清单外的大目录」（`Category.bulk`）从这里来；`limited` 表示盘的时候没有完全磁盘访问权限，不覆盖完整的 |
 | `decisions.json` | `DecisionLog`、`Decisions`（`Decisions.swift`） | 保留、下周再问 |
 | `alerts.json` | `AlertStore`、`AlertState`（`Alerts.swift`） | 提醒开关、每条提醒上次发在哪天、自动清理上次时间 |
 | `memory.json` | `MemoryLog`、`MemoryRecord`（`MemoryRecord.swift`） | 内存曲线、应用最后使用时间、会话忙闲、几个「别问」 |
@@ -45,7 +47,7 @@
 | 版本、提交号 | `AppBuild`、Info.plist 的 `DiskSlimCommit`、`DiskSlimBuiltAt` | `scripts/bundle.sh` 打包时写进；工作区有没提交的改动时提交号后面带「-改动未提交」 |
 | 登录 shell 的 PATH | `LoginShell.path`、`mergedPath`、`ProcessRunner.loginPath`（`System.swift`） | 进程里第一次跑命令时取一次 `<SHELL> -l -c` 的 PATH，接在原 PATH 后面，再补 Homebrew。取不到时和第四批之前一样 |
 
-前五份（不含 `status.json`）的读、坏了留底（`<名字>-damaged-<时间>-<8位>.json.bak`）、加锁写都走 `RecordFile`（`Persistence.swift`），日期一律存 ISO 文本。
+这几份（不含 `status.json`）的读、坏了留底（`<名字>-damaged-<时间>-<8位>.json.bak`）、加锁写都走 `RecordFile`（`Persistence.swift`），日期一律存 ISO 文本。
 
 易混：核心层的 `…Log` / `AlertStore` 是一个 JSON 文件的读写，底下都是 `RecordFile`；应用层的 `Store` 是整个界面的状态，`Store+Memory.swift` 是它的扩展；`store.ui`（`PanelUI`）是面板上现在显示什么（页、勾选、确认框、提示、彩带），`store.mem`（`MemoryPanel`）是内存页的读数和按钮状态。`MemoryUsage` 是内存归属，和 `Usage`（磁盘涨幅）无关。
 

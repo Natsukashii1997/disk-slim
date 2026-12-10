@@ -7,6 +7,7 @@ let usage = """
   diskslim clean                预览：默认勾选的项会怎么处理（不执行）
   diskslim clean --yes          执行：移到废纸篓 / 删除可再生目录 / 运行清理命令，并记操作记录
   diskslim undo                 撤销最近一次：把移到废纸篓的东西放回原处
+  diskslim inventory            盘一遍全盘（约 1 分钟），列出清单外 2 GB 以上的目录；只读，记一份盘点
   diskslim growth               最近 7 天可用空间和谁涨了多少（只读每日记录，不扫描）
   diskslim memory               内存压力、谁占着、替你判断的三段（只读，不退出任何程序）
   diskslim doctor               自检：已装版本、应用在不在跑、状态和记录文件、提醒送达、清理命令找不找得到（只读）
@@ -74,10 +75,41 @@ case "scan":
             }
         }
     }
+    let inventory = InventoryLog.standard(home: home).load().latest
+    if let at = inventory?.at {
+        print("\n清单外的大目录来自 \(BeijingTime.monthDay(at)) \(BeijingTime.hourMinute(at)) 的盘点。")
+    } else {
+        print("\n还没盘点过，清单外的大目录没列出来。运行 diskslim inventory 盘一遍。")
+    }
     print("\n默认勾选 \(report.findings.filter(\.suggested).count) 项，可腾出 \(formatBytes(report.suggestedBytes))。本命令只扫描，没有删除任何东西。")
 
+case "inventory":
+    print("正在盘点，约 1 分钟……")
+    guard scan.takeInventory() else {
+        FileHandle.standardError.write(Data("没量成（超时或读不了主目录），没有更新盘点。\n".utf8))
+        exit(1)
+    }
+    let record = InventoryLog.standard(home: home).load()
+    let report = scan.run()
+    let bulk = report.findings.filter { $0.kind == .bulk }
+    if record.latest?.limited == false, blockedByPrivacy(home.appendingPathComponent("Library/Safari")) {
+        print("终端没有完全磁盘访问权限，这次盘的不全，没有覆盖应用盘好的那份。下面列的是应用 \(BeijingTime.monthDay(record.latest!.at)) 盘的。")
+    }
+    print("清单外 2 GB 以上的目录 \(bulk.count) 处，共 \(formatBytes(total(bulk)))：")
+    for f in bulk { print("  \(formatBytes(f.bytes).padding(toLength: 9, withPad: " ", startingAt: 0)) \(f.title) — \(f.detail)") }
+    if let old = record.previous, let new = record.latest {
+        let grown = InventoryRules.growth(old, new, home: home, minBytes: 1_073_741_824)
+        if !grown.isEmpty {
+            print("\n比 \(BeijingTime.monthDay(old.at)) 涨了 1 GB 以上的：")
+            for c in grown { print("  \(formatDelta(c.delta).padding(toLength: 10, withPad: " ", startingAt: 0)) \(c.name)") }
+        }
+    }
+
 case "clean":
-    let picked = scan.run().findings.filter(\.suggested)
+    let suggested = scan.run().findings.filter(\.suggested)
+    let picked = suggested.filter { !$0.irreplaceable }
+    let panelOnly = suggested.filter(\.irreplaceable)
+    if !panelOnly.isEmpty { print("有 \(panelOnly.count) 项（\(formatBytes(total(panelOnly)))）删了回不来，只能在面板里确认后删，这里不处理：\(panelOnly.map(\.title).joined(separator: "、"))") }
     if picked.isEmpty { print("没有默认勾选的项，不需要清理。"); break }
     let execute = args.contains("--yes")
     print(execute ? "执行：\(picked.count) 项" : "预览：默认勾选 \(picked.count) 项，共 \(formatBytes(total(picked)))")
@@ -131,6 +163,12 @@ case "growth":
     if days.count > 2, let first = days.first, let last = days.last {
         print("\n近 7 天合计（\(BeijingTime.shortDay(first.at)) → \(BeijingTime.shortDay(last.at))）：\(Usage.freeChange(from: first, to: last))")
         ranking(Usage.changes(from: first, to: last))
+    }
+    let record = InventoryLog.standard(home: home).load()
+    if let old = record.previous, let new = record.latest {
+        let grown = InventoryRules.growth(old, new, home: home, minBytes: 1_073_741_824)
+        print("\n全盘盘点里涨了 1 GB 以上的目录（\(BeijingTime.shortDay(old.at)) → \(BeijingTime.shortDay(new.at))）：\(grown.isEmpty ? "没有" : "")")
+        for c in grown { print("  \(formatDelta(c.delta).padding(toLength: 10, withPad: " ", startingAt: 0)) \(c.name)") }
     }
     print("\n本命令只读记录，不扫描、不删除。")
 

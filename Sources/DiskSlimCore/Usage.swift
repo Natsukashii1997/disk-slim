@@ -7,8 +7,11 @@ public struct UsageSample: Codable, Equatable {
     public let freeBytes: Int64
     /// 位置名 → 大小，如「下载文件夹」「postpane · worktree 构建产物」「Codex 对话记录」
     public let parts: [String: Int64]
+    /// 记的时候认得哪些类别（`Usage.version`）。旧记录没有，为 nil
+    public var version: Int?
 
-    public init(at: Date, totalBytes: Int64, freeBytes: Int64, parts: [String: Int64]) {
+    public init(at: Date, totalBytes: Int64, freeBytes: Int64, parts: [String: Int64], version: Int? = nil) {
+        self.version = version
         self.at = at
         self.totalBytes = totalBytes
         self.freeBytes = freeBytes
@@ -69,9 +72,18 @@ public struct UsageLog {
 public struct UsageChange: Equatable {
     public let name: String
     public let delta: Int64
+
+    public init(name: String, delta: Int64) {
+        self.name = name
+        self.delta = delta
+    }
 }
 
 public enum Usage {
+    /// 扫描认得的类别变多时加一：和旧版本写的记录比，只在一边有的位置不是涨了，是刚认出来。
+    /// 2：issue #31 加了项目编译产物、应用缓存、旧安装包、归档、内存借走的硬盘
+    public static let version = 2
+
     /// 没跟踪到的部分：已用空间的变化减去所有被跟踪位置的变化
     public static let untracked = "其他（没跟踪的地方）"
     public static let downloads = "下载文件夹"
@@ -83,15 +95,19 @@ public enum Usage {
         var parts: [String: Int64] = [:]
         if let dl = r.downloadsBytes { parts[downloads] = dl }
         if let trash = r.trashBytes { parts[Usage.trash] = trash }
-        for f in r.findings where f.area == .hidden {
+        // 子任务记录已经算在「Codex 对话记录」里，不重复记。清单外的大目录不进每日记录：哪天单列、哪天并进上一级会变，拿来比会报出假涨跌。谁涨了看盘点（`InventoryRules.growth`）
+        for f in r.findings where f.area == .hidden && f.kind != .bulk && f.kind != .codexSubtasks {
             parts[partName(f), default: 0] += f.bytes
         }
-        return UsageSample(at: r.scannedAt, totalBytes: disk.totalBytes, freeBytes: disk.availableBytes, parts: parts)
+        return UsageSample(at: r.scannedAt, totalBytes: disk.totalBytes, freeBytes: disk.availableBytes, parts: parts, version: version)
     }
 
     /// 同类的合成一个位置：同一项目的 worktree 构建产物合起来，多份 Codex 备份合起来
     public static func partName(_ f: Finding) -> String {
         if f.kind == .worktreeBuild { return "\(f.worktreeProject) · worktree 构建产物" }
+        if f.kind == .projectBuild { return "\(f.title) · 编译产物" }
+        if f.kind == .oldCopies { return "留底的旧安装包" }
+        if f.kind == .archive { return "说好要删的归档" }
         if f.kind == .backup { return "Codex 备份" }
         return f.title
     }
@@ -123,6 +139,8 @@ public enum Usage {
     public static func changes(from old: UsageSample, to new: UsageSample, minBytes: Int64 = 50 * 1_048_576,
                                oneSidedMin: Int64 = 1_073_741_824) -> [UsageChange] {
         var list: [UsageChange] = []
+        // 两份记录认得的类别不一样：只比两边都有的，其余归「其他」
+        let oneSidedMin = old.version == new.version ? oneSidedMin : .max
         for name in Set(old.parts.keys).union(new.parts.keys) {
             switch (old.parts[name], new.parts[name]) {
             case let (a?, b?): list.append(UsageChange(name: name, delta: minus(b, a)))

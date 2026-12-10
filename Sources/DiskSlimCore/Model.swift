@@ -95,6 +95,8 @@ public enum Bucket: Equatable {
 }
 
 extension Finding {
+    /// 内存借走多少硬盘才问用户（和内存页「该重启了」同一条线，`MemoryRules.restartSwap`）
+    public static let swapAskBytes = MemoryRules.restartSwap
     /// 虚拟机多久没用才问用户
     public static let unusedDays = 30
 
@@ -104,6 +106,10 @@ extension Finding {
         if kept { return .keep }
         if suggested && cleanup.runnable { return .picked }
         if area == .downloads && cleanup.runnable { return .ask }
+        // 说好要删的归档、Codex 子任务记录：是用户自己的东西，问一句，不替他勾
+        if [.archive, .codexSubtasks].contains(kind) && cleanup.runnable { return .ask }
+        // 内存借走的硬盘够大了：本应用清不了，告诉用户重启就能拿回来
+        if kind == .swap && bytes >= Self.swapAskBytes { return .ask }
         if let used = lastUsed, now.timeIntervalSince(used) > Double(Self.unusedDays) * 86_400 { return .ask }
         return .keep
     }
