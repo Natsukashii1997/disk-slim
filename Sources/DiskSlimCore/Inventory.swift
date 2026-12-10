@@ -13,8 +13,12 @@ public struct Inventory: Codable, Equatable {
     public let limited: Bool
     /// 数据卷已用的里面，这次没量到的有多少；查不到已用多少时为 nil
     public let missedBytes: Int64?
+    /// `du` 说读不了的目录。就算有完全磁盘访问权限，系统保护的也总有几百个，不能见一个就算残缺：
+    /// 看这次新读不了的里面，有没有上次量到过的
+    public let blocked: [String]
 
-    public init(at: Date, freeBytes: Int64, sizes: [String: Int64], limited: Bool = false, missedBytes: Int64? = nil) {
+    public init(at: Date, freeBytes: Int64, sizes: [String: Int64], limited: Bool = false, missedBytes: Int64? = nil, blocked: [String] = []) {
+        self.blocked = blocked
         self.at = at
         self.freeBytes = freeBytes
         self.sizes = sizes
@@ -30,6 +34,15 @@ public struct Inventory: Codable, Equatable {
         freeBytes = (try? c.decodeIfPresent(Int64.self, forKey: .freeBytes)) ?? nil ?? 0
         limited = (try? c.decodeIfPresent(Bool.self, forKey: .limited)) ?? nil ?? false
         missedBytes = (try? c.decodeIfPresent(Int64.self, forKey: .missedBytes)) ?? nil
+        blocked = (try? c.decodeIfPresent([String].self, forKey: .blocked)) ?? nil ?? []
+    }
+
+    /// 和 `old` 比是不是残缺：少了权限，或者上次量到过的地方这次读不了、整个根都没量到
+    func worse(than old: Inventory) -> Bool {
+        if limited && !old.limited { return true }
+        let newly = Set(blocked).subtracting(old.blocked)
+        if newly.contains(where: { old.sizes[$0] != nil }) { return true }
+        return old.sizes.keys.contains { old.sizes[InventoryRules.parent($0)] == nil && sizes[$0] == nil && newly.contains($0) }
     }
 
     /// 去掉这几处（连同里面的），并从每一层上级里扣掉
@@ -48,7 +61,7 @@ public struct Inventory: Codable, Equatable {
             var q = InventoryRules.parent(p)
             while q != "/" && !q.isEmpty { left[q] = left[q].map { max(0, $0 - bytes) }; q = InventoryRules.parent(q) }
         }
-        return Inventory(at: at, freeBytes: freeBytes, sizes: left.filter { !inside($0.key) }, limited: limited, missedBytes: missedBytes)
+        return Inventory(at: at, freeBytes: freeBytes, sizes: left.filter { !inside($0.key) }, limited: limited, missedBytes: missedBytes, blocked: blocked)
     }
 }
 
@@ -64,7 +77,7 @@ public struct InventoryRecord: Codable, Equatable {
     /// 没权限的命令行盘出来的是残缺的，不拿它盖掉应用盘的完整一份（G-39：量不到不等于没有）
     public mutating func add(_ new: Inventory) {
         attemptedAt = new.at
-        if new.limited, latest?.limited == false { return }
+        if let latest, new.worse(than: latest) { return }
         if let old = latest, BeijingTime.dayKey(old.at) != BeijingTime.dayKey(new.at) { previous = old }
         latest = new
     }
@@ -107,7 +120,7 @@ public enum InventoryRules {
     /// 没量到的超过这么多才提
     static let missedNoteBytes: Int64 = 10 * 1_073_741_824
     /// 主目录以外还盘哪里（数据卷上的）
-    public static let systemRoots = ["/Applications", "/Library", "/opt", "/usr/local", "/private/var",
+    public static let systemRoots = ["/Applications", "/Library", "/opt", "/usr/local", "/Users/Shared", "/private/var",
                                      "/System/Volumes/Data/System", "/System/Volumes/Data/macOS"]
     /// 不量这个：Chrome 每次启动留一份签名克隆，和应用共用磁盘块，`du` 每份都按全额算
     /// （2026-12-10 显示 250 GB，删了几乎不释放，L-17）
@@ -146,9 +159,10 @@ public enum InventoryRules {
     /// 量一遍。超时、一个目录都没量到时返回 nil，不拿半份结果当真（G-39）。
     /// 个别目录没权限时 `du` 退出码是 1，量到的照用
     public static func measure(home: URL, runner: CommandRunner, free: Int64?, now: Date, systemRoots: [String] = systemRoots) -> Inventory? {
-        var sizes: [String: Int64] = [:]
+        var sizes: [String: Int64] = [:], blocked: [String] = []
         for (root, depth) in [(home.standardizedFileURL.path, depth)] + systemRoots.map({ ($0, systemDepth) }) {
-            let r = runner.run(["/usr/bin/nice", "-n", "15", "/usr/bin/du", "-xk", "-I", ignored, "-d", String(depth), root], cwd: nil)
+            let r = runner.run(["/bin/sh", "-c", "exec \"$@\" 2>&1", "sh", "/usr/bin/nice", "-n", "15", "/usr/bin/du", "-xk", "-I", ignored, "-d", String(depth), root], cwd: nil)
+            blocked += blockedPaths(r.output)
             let part = r.status == 0 || r.status == 1 ? parse(r.output, root: root) : [:]
             if part[root] == nil {
                 if root == home.standardizedFileURL.path { return nil }
@@ -159,7 +173,15 @@ public enum InventoryRules {
         let measured = sizes.filter { sizes[parent($0.key)] == nil }.reduce(Int64(0)) { $0 + $1.value }
         return Inventory(at: now, freeBytes: free ?? 0, sizes: sizes,
                          limited: blockedByPrivacy(home.appendingPathComponent("Library/Safari")) || blockedByPrivacy(home.appendingPathComponent(".Trash")),
-                         missedBytes: usedOnVolume(of: home, runner: runner).map { max(0, $0 - measured) })
+                         missedBytes: usedOnVolume(of: home, runner: runner).map { max(0, $0 - measured) }, blocked: blocked.sorted())
+    }
+
+    /// `du: <路径>: Operation not permitted` 这样的行
+    static func blockedPaths(_ output: String) -> [String] {
+        output.split(separator: "\n").compactMap { line in
+            guard line.hasPrefix("du: "), let colon = line.range(of: ": ", options: .backwards), colon.lowerBound > line.index(line.startIndex, offsetBy: 3) else { return nil }
+            return String(line[line.index(line.startIndex, offsetBy: 4)..<colon.lowerBound])
+        }
     }
 
     /// 主目录所在的卷已用多少。`df` 的「已用」只算这个卷自己的，不含系统卷和交换文件

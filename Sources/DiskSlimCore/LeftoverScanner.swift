@@ -129,14 +129,16 @@ public struct LeftoverScanner {
         return found
     }
 
-    /// README 里「到期可删：2026-11-25」那一天结束的时刻（北京时间）。拿不准就返回 nil，不列：
-    /// 写了不要删、作废、延期、保留的；有认不出的到期日；正文里还有比它更晚的日期（多半是改过期）
+    /// README 里单独一行写着「到期可删：2026-11-25」的，那一天结束的时刻（北京时间）。别的写法一律当拿不准，返回 nil 不列：
+    /// 句子里提到的、带划线的、写了几个不一样的、日期认不出的；全文有不想删的意思的；还有比它更晚的日期的（多半是改过期）
     static func dueDate(_ dir: URL) -> Date? {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("README.md"), encoding: .utf8),
-              !text.contains(#/不要删|别删|不能删|作废|延期|延到|推迟|保留/#) else { return nil }
-        let dues = text.matches(of: #/到期可删[:：]\s*(\d{4}-\d{2}-\d{2})(?!\d)/#).map { day(String($0.output.1).replacingOccurrences(of: "-", with: "")) }
-        guard dues.count == text.matches(of: #/到期可删/#).count, !dues.contains(nil), let due = dues.compactMap({ $0 }).max() else { return nil }
-        let latest = text.matches(of: #/(20\d{2})-(\d{1,2})-(\d{1,2})/#).compactMap { m -> Date? in
+              !text.contains(#/不要删|别删|勿删|不能删|不删|先不|作废|取消|延期|延到|延长|推迟|暂缓|保留|留档|留着|别动|勿动/#) else { return nil }
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        let dues = lines.compactMap { $0.wholeMatch(of: #/(?:[-*] )?到期可删[:：]\s*(\d{4}-\d{2}-\d{2})/#).map { String($0.output.1) } }
+        guard Set(dues).count == 1, dues.count == text.matches(of: #/到期可删/#).count,
+              let due = day(dues[0].replacingOccurrences(of: "-", with: "")) else { return nil }
+        let latest = text.matches(of: #/(20\d{2})\s*[-\/.年]\s*(\d{1,2})\s*[-\/.月]\s*(\d{1,2})/#).compactMap { m -> Date? in
             guard let y = Int(m.output.1), let mo = Int(m.output.2), let d = Int(m.output.3) else { return nil }
             return day(String(format: "%04d%02d%02d", y, mo, d))
         }.max()
@@ -153,6 +155,9 @@ public struct LeftoverScanner {
         for p in paths {
             let url = URL(fileURLWithPath: p).standardizedFileURL
             let parent = url.deletingLastPathComponent().path
+            // 扫描后被换成文件、链接的不删：和扫描时一样只认真目录
+            var st = stat()
+            guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return "已经不在了，或不是原来的目录" }
             if old.contains(url.path) || parent == pending && !url.lastPathComponent.hasPrefix(".") { continue }
             if parent == archive, url.lastPathComponent != "repos", let due = dueDate(url), due < now { continue }
             return "已经不在可以清的范围里"

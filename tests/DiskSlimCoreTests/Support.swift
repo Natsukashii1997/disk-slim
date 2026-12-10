@@ -53,6 +53,7 @@ final class FakeRunner: CommandRunner {
         // 没配时当作查到了、没人在用；要测「查不到」就明确配一个失败的
         if args.first == "ps" { return (0, "login\n") }
         if args.first == "/usr/sbin/lsof" { return (0, "n/usr/bin/login\n") }
+        if args.contains("worktree"), args.contains("list") { return (0, "worktree /main\n") }
         return (1, "")
     }
 }
@@ -67,8 +68,9 @@ func healthyRunner(_ run: FakeRunner = FakeRunner(), branch: String = "feat-x", 
     run.on(0, branch + "\n") { a, _ in a.contains("--show-current") }
     run.on(0, head + "\n") { a, _ in a.contains("rev-parse") }
     run.on(0, "") { a, _ in a.contains("check-ignore") }
+    run.on(0, "worktree /main\n") { a, _ in a.contains("worktree") && a.contains("list") }
     run.on(0, "") { a, _ in a.contains("--porcelain") }
-    run.on(0, "") { a, _ in a.first == "ps" }
+    run.on(0, "login\n") { a, _ in a.first == "ps" } // 真机的进程表不会是空的，空的算没查到
     return run
 }
 

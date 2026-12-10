@@ -95,7 +95,7 @@ import Testing
         try! FileManager.default.createSymbolicLink(at: release.appendingPathComponent("link"), withDestinationURL: outside.deletingLastPathComponent())
         for d in ["node_modules", ""] { chmod(release.appendingPathComponent(d).path, 0o555) }
         let found = LeftoverScanner(home: t.url, now: Date(), minBytes: 0).scan()
-        let batch = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: quiet()).cleaner(sandbox: true).clean(found)
+        let batch = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: quiet()).cleaner(sandbox: true, userConfirmed: true).clean(found)
         #expect(batch.items.map(\.message) == ["已删除（不能撤销）"])
         #expect(!FileManager.default.fileExists(atPath: release.deletingLastPathComponent().path))
         #expect(FileManager.default.fileExists(atPath: t.url.appendingPathComponent("Archive/repos/待删/移入记录.tsv").path))

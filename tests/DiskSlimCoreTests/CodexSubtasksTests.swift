@@ -80,8 +80,8 @@ import Testing
             return 0
         }
         let s = Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run)
-        #expect(s.cleaner(sandbox: true).clean(scan(run)).items.first?.outcome == .skipped && run.deletes.isEmpty, "沙盒不碰真实的 Codex")
-        let batch = s.cleaner().clean(scan(run))
+        #expect(s.cleaner(sandbox: true, userConfirmed: true).clean(scan(run)).items.first?.outcome == .skipped && run.deletes.isEmpty, "沙盒不碰真实的 Codex")
+        let batch = s.cleaner(userConfirmed: true).clean(scan(run))
         #expect(batch.items.map(\.message) == ["已删除 3 份子任务记录（不能撤销）"])
         #expect(Set(run.deletes) == [uuid(2), uuid(3), uuid(7)])
         #expect(batch.freedBytes >= Int64(big * 3))
@@ -91,9 +91,9 @@ import Testing
     func rolloutZst(_ n: Int) -> String { t.url.path + "/.codex/sessions/2026/08/26/rollout-2026-08-26T10-00-00-\(uuid(n)).jsonl.zst" }
 
     @Test func 命令说成功但文件还在_算没删成_连着三次就停_不硬删() {
-        db((2...9).map { ($0, spawned, rollout($0), 60) })
+        db([(1, "vscode", rollout(1), 60)] + (2...9).map { ($0, spawned, rollout($0), 60) })
         let run = Runner()
-        let batch = Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run).cleaner().clean(scan(run))
+        let batch = Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run).cleaner(userConfirmed: true).clean(scan(run))
         #expect(batch.items.first?.outcome == .failed && run.deletes.count == 3 && batch.freedBytes == 0)
         #expect((2...9).allSatisfy { FileManager.default.fileExists(atPath: rolloutZst($0)) })
     }
@@ -124,7 +124,7 @@ import Testing
         // 主会话位置对得上，安全核对看不出来：靠执行前复核查状态库
         let main = Finding(area: .hidden, category: Category.codexSubtasks, title: "", detail: "", paths: [rolloutZst(1)], bytes: 1, risk: .confirm, suggested: true, cleanup: .command(CodexSubtasks.command))
         let run = Runner()
-        let batch = Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run).cleaner().clean([main])
+        let batch = Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run).cleaner(userConfirmed: true).clean([main])
         #expect(batch.items.first?.outcome == .skipped && run.deletes.isEmpty)
     }
 
@@ -133,10 +133,43 @@ import Testing
         t.file(".codex/state_5.sqlite", bytes: 100)
         #expect(scan().isEmpty)
         let t2 = CodexSubtasksTests()
-        t2.db([(2, t2.spawned, t2.rollout(2), 60)], name: "state_5.sqlite")
+        t2.db([(1, "vscode", t2.rollout(1), 60), (2, t2.spawned, t2.rollout(2), 60)], name: "state_5.sqlite")
         #expect(t2.scan().count == 1)
         t2.t.file(".codex/state_12.sqlite", bytes: 10)
         #expect(t2.scan().isEmpty, "按编号最大的那份算，新版读不懂就不列，不退回旧库")
+    }
+
+    /// 送审 P1-01：上级链上有一层找不到、或一个月内动过，都证明不了能删
+    @Test func 上级不在库里_或隔一层的主会话还在用_都不列() {
+        func child(of n: Int) -> String { "{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"\(uuid(n))\",\"depth\":2}}}" }
+        db([(1, "vscode", rollout(1), 60), (20, "vscode", rollout(20), 3),
+            (2, spawned, rollout(2), 60), // 上级在、闲着：列
+            (3, child(of: 99), rollout(3), 60), // 上级不在库里
+            (4, child(of: 20), rollout(4), 60), (5, child(of: 4), rollout(5), 60)]) // 隔一层的主会话三天前用过
+        #expect(scan().flatMap(\.paths).compactMap { CodexSubtasks.id(of: $0, home: t.url) } == [uuid(2)])
+    }
+
+    /// 送审 P1-02：只是打开、没改时间，状态库和文件时间都看不出来
+    @Test func 删到一半_后面那份只是被打开了_也不删() {
+        db([(1, "vscode", rollout(1), 60), (2, spawned, rollout(2, bytes: big * 2), 60), (3, spawned, rollout(3), 60)])
+        final class Opening: CommandRunner {
+            let inner = Runner()
+            var opened: String?
+            func run(_ a: [String], cwd: URL?) -> (status: Int32, output: String) {
+                if a.first == "/usr/sbin/lsof" { return (0, "n/usr/bin/login\n" + (opened.map { "n\($0)\n" } ?? "")) }
+                return inner.run(a, cwd: cwd)
+            }
+        }
+        let run = Opening()
+        run.inner.onDelete = { [self] _ in
+            try? FileManager.default.removeItem(atPath: rolloutZst(2))
+            run.opened = rolloutZst(3)
+            return 0
+        }
+        let found = CodexSubtasks.scan(home: t.url, runner: run, now: now, minBytes: 0)
+        _ = Scan(home: t.url, workRoot: t.url, meta: FakeMetadata(), runner: run).cleaner(userConfirmed: true).clean(found)
+        #expect(run.inner.deletes == [uuid(2)])
+        #expect(FileManager.default.fileExists(atPath: rolloutZst(3)))
     }
 
     @Test func 不和对话记录重复算() {

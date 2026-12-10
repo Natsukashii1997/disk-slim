@@ -182,6 +182,6 @@ public enum Alerts {
 
     /// 自动清理只动「看不见的」里安全、默认勾选的项（缓存、可再生的构建产物）；下载文件夹里的用户文件一律不动
     public static func autoCleanPicks(_ findings: [Finding]) -> [Finding] {
-        findings.filter { $0.area == .hidden && $0.risk == .safe && $0.suggested && $0.cleanup.runnable }
+        findings.filter { $0.area == .hidden && $0.risk == .safe && $0.suggested && $0.cleanup.runnable && !$0.irreplaceable }
     }
 }

@@ -149,11 +149,11 @@ public func allocatedSize(_ url: URL, olderThan cutoff: Date) -> Int64 {
 /// 本用户的程序现在打开着哪些文件
 public enum OpenFiles {
     /// 查不到（`lsof` 起不来、超时、什么都没输出）时返回 nil，调用方当作在用，不当作没人用（G-39）。
-    /// `lsof` 碰到个别读不了的进程退出码就是 1，有输出就算数
+    /// 退出码 1 是有进程没读到，输出不全，也算查不到。本机正常时是 0（2026-12-11 实测 633 个进程、5 万行，连跑三次都是 0）
     public static func list(_ runner: CommandRunner) -> [String]? {
         let r = runner.run(["/usr/sbin/lsof", "-n", "-w", "-u", String(getuid()), "-Fn"], cwd: nil)
         let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
-        return (r.status == 0 || r.status == 1) && !paths.isEmpty ? paths : nil
+        return r.status == 0 && !paths.isEmpty ? paths : nil
     }
 
     /// 不能清的原因；nil 表示没人在用
@@ -263,8 +263,13 @@ func execute(_ executable: URL, _ args: [String], env: [String: String], cwd: UR
         done.leave()
     }
     if done.wait(timeout: .now() + timeout) == .timedOut {
-        p.terminate()
-        _ = done.wait(timeout: .now() + 2)
+        // 命令自己是一个进程组的头：整组结束，不留下它开的子进程接着跑、占着输出管道。两秒不肯走就强制结束
+        let group = p.processIdentifier
+        kill(-group, SIGTERM)
+        if done.wait(timeout: .now() + 2) == .timedOut {
+            kill(-group, SIGKILL)
+            _ = done.wait(timeout: .now() + 2)
+        }
         return (124, "")
     }
     p.waitUntilExit()

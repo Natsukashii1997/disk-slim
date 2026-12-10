@@ -4,7 +4,7 @@ import Foundation
 /// 一个 800 MB 的会话派了 121 个子任务，复制出 17.5 GB。主会话永远不动，子任务只在用户点了确认后用 Codex 自己的命令删。
 ///
 /// 哪些算子任务以 Codex 的状态库为准（只读查询），不看文件内容。都满足才列：来源写着是派出来的子任务、
-/// 自己没有再派下级（删了会不会连带删下级没有说明）、自己和主会话都一个月没动过（主会话还在用时删它的子任务有没有影响，没验过）、
+/// 自己没有再派下级（删了会不会连带删下级没有说明）、自己和往上每一层上级都查得到、都一个月没动过（主会话还在用时删它的子任务有没有影响，没验过）、
 /// 记录文件在 `~/.codex` 的会话目录里。
 public enum CodexSubtasks {
     static let codex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
@@ -29,13 +29,15 @@ public enum CodexSubtasks {
         }
         guard let db = dbs.max(by: { $0.0 < $1.0 })?.1 else { return [] }
         let cutoff = Int(now.timeIntervalSince1970) - Finding.unusedDays * 86_400
-        // 上下级有两处记录：关系表，和下级自己来源里写的上级。关系表没补全时只看它会漏，两处都查
+        // 上下级有两处记录：关系表，和下级自己来源里写的上级。关系表没补全时只看它会漏，两处都查。
+        // `up` 是每个子任务往上的每一层上级：有一层在库里找不到、或一个月内动过，就证明不了能删，不列
         let sql = """
-        with t as (select id, rollout_path, updated_at, \
-        case when json_valid(source) then json_extract(source, '$.subagent.thread_spawn.parent_thread_id') end as parent from threads) \
+        with recursive t as (select id, rollout_path, updated_at, \
+        case when json_valid(source) then json_extract(source, '$.subagent.thread_spawn.parent_thread_id') end as parent from threads), \
+        up(id, anc) as (select id, parent from t where parent is not null union select up.id, t.parent from up join t on t.id = up.anc where t.parent is not null) \
         select id || char(9) || rollout_path from t where parent is not null and updated_at < \(cutoff) \
         and id not in (select parent_thread_id from thread_spawn_edges) and id not in (select parent from t where parent is not null) \
-        and not exists (select 1 from t as m where m.id = t.parent and m.updated_at >= \(cutoff))
+        and id not in (select up.id from up left join t as m on m.id = up.anc where m.id is null or m.updated_at >= \(cutoff))
         """
         let r = runner.run(["/usr/bin/sqlite3", "-readonly", codexHome.appendingPathComponent(db).path, sql], cwd: nil)
         guard r.status == 0 else { return [] }

@@ -120,13 +120,15 @@ public struct Cleaner {
     let availableSpace: (URL) -> Int64?
     /// 执行前按规则再判一次（扫描和清理之间可能过了很久）；返回不清的原因，nil 表示照常清
     let recheck: (Finding) -> String?
+    /// 用户刚在确认页点了。没有它，删了找不回的一律不删：自动清理、命令行就算哪天挑错了也过不了这一道
+    let userConfirmed: Bool
     /// 沙盒自测时关掉：清理命令作用在真实电脑上，不受 --home 影响
     let allowCommands: Bool
 
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
                 log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
                 availableSpace: @escaping (URL) -> Int64? = { diskStatus(of: $0)?.availableBytes },
-                recheck: @escaping (Finding) -> String? = { _ in nil }, allowCommands: Bool = true) {
+                recheck: @escaping (Finding) -> String? = { _ in nil }, allowCommands: Bool = true, userConfirmed: Bool = false) {
         self.safety = safety
         self.runner = runner
         self.trasher = trasher
@@ -135,6 +137,7 @@ public struct Cleaner {
         self.availableSpace = availableSpace
         self.recheck = recheck
         self.allowCommands = allowCommands
+        self.userConfirmed = userConfirmed
     }
 
     /// 逐项执行，每清完一项写一次操作记录。不允许的、已经不在的、正在使用的、复核不通过的都跳过，不会中断其他项。
@@ -153,7 +156,7 @@ public struct Cleaner {
         clearStaging()
         let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
         // 没查成：不知道谁在跑，凡是要看有没有人在用的都跳过（L-19）
-        let processes = ps.status == 0 ? ps.output : nil
+        let processes = ps.status == 0 && !ps.output.isEmpty ? ps.output : nil
         let meter = newMeter()
         // 逐项落盘：先记一条「进行中」，每清完一项写一次，最后去掉「进行中」。
         // 中途崩溃、被强退、断电时，已经移到废纸篓的也记着、能撤销。每次都在锁里重读再替换，不覆盖别的进程同时写的记录。
@@ -223,6 +226,7 @@ public struct Cleaner {
                        trashedBytes: trashedBytes, freedBytes: freedBytes, trashed: trashed)
         }
 
+        if f.irreplaceable && !userConfirmed { return result(.failed, "拒绝执行：删了找不回的，只有在确认页点了才删") }
         if let reason = safety.refusal(for: f) { return result(.failed, "拒绝执行：\(reason)") }
         if let reason = recheck(f) { return result(.skipped, reason) }
         let lines = (processes ?? "").split(separator: "\n")
@@ -311,8 +315,9 @@ public struct Cleaner {
         var freed: Int64 = 0, done = 0, failed = 0, streak = 0
         for path in f.paths {
             guard FileManager.default.fileExists(atPath: path), let id = CodexSubtasks.id(of: path, home: safety.home) else { continue }
-            // 一批要删几分钟，每份删之前重查一遍：这期间被重新打开的、成了别人上级的不删
-            guard CodexSubtasks.eligible(home: safety.home, runner: runner, now: Date()).contains(where: { $0.path == path }) else { continue }
+            // 一批要删几分钟，每份删之前重查一遍：这期间又用过的、成了别人上级的、有程序打开着的（或查不到的）不删
+            guard CodexSubtasks.eligible(home: safety.home, runner: runner, now: Date()).contains(where: { $0.path == path }),
+                  OpenFiles.inUse([URL(fileURLWithPath: path)], open: OpenFiles.list(runner)) == nil else { continue }
             let bytes = newMeter().size(URL(fileURLWithPath: path))
             _ = runner.run(args + [id], cwd: nil)
             // 以文件还在不在为准：命令超时、报错但其实删掉了的，要照实算删了

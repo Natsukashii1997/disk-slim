@@ -24,7 +24,8 @@ public struct WorktreeScanner {
         let fm = FileManager.default
         let projects = ((try? fm.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        let processes = runner.run(["ps", "-axo", "command"], cwd: nil).output
+        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
+        let processes = ps.output, psFailed = ps.status != 0 || ps.output.isEmpty
         let openPaths = Self.openPaths(runner)
         var found: [Finding] = []
 
@@ -43,6 +44,7 @@ public struct WorktreeScanner {
                 let target = wt.appendingPathComponent("target")
                 var reasons = blockers(wt: wt, target: target)
                 reasons += Self.inUse(wt, target: target, locked: locked, openPaths: openPaths, processes: processes, now: now)
+                if psFailed { reasons.append("查不到有没有在编译") }
                 let title = "\(project.lastPathComponent) · \(wt.lastPathComponent)"
                 let built = BeijingTime.monthDay(Self.lastBuilt(target) ?? now)
                 let landed = landedReason(wt, merged: merged)
@@ -123,16 +125,16 @@ public struct WorktreeScanner {
     public static func openPaths(_ runner: CommandRunner) -> [String]? {
         let r = runner.run(["/usr/sbin/lsof", "-n", "-d", "cwd,txt", "-Fn"], cwd: nil)
         let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
-        // 正常时至少会列出它自己：空的也是没查到
-        return (r.status == 0 || r.status == 1) && !paths.isEmpty ? paths : nil
+        // 正常时至少会列出它自己：空的也是没查到；退出码不是 0 是没列全（见 `OpenFiles.list`）
+        return r.status == 0 && !paths.isEmpty ? paths : nil
     }
     static let unknownUse = "查不到有没有程序在用"
 
     /// `git worktree list --porcelain` 里被锁住的 worktree：路径 → 锁的原因（不解析里面的 pid，有锁就算在用）
-    /// 超时、起不来返回 nil：不知道锁没锁，当作锁着（L-19）
+    /// 没查成返回 nil（退出码不是 0，或一个 worktree 都没列出来：正常时至少有主目录自己）：不知道锁没锁，当作锁着（L-19）
     public static func lockedWorktrees(_ project: URL, runner: CommandRunner) -> [String: String]? {
         let r = runner.run(["git", "--no-optional-locks", "-C", project.path, "worktree", "list", "--porcelain"], cwd: nil)
-        if r.status == 124 || r.status == 127 { return nil }
+        guard r.status == 0, r.output.hasPrefix("worktree ") else { return nil }
         let out = r.output
         var result: [String: String] = [:], current: String?
         for line in out.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -266,6 +268,7 @@ public struct WorktreeScanner {
         return false
     }
 
-    /// `target/` 往下三层里最新的修改时间。cargo 增量编译改的是 `target/debug/deps/*` 这一层的文件（L-06）。
-    static func lastBuilt(_ target: URL) -> Date? { latestModification(target, depth: 3) }
+    /// `target/` 往下五层里最新的修改时间。cargo 增量编译改的是 `target/debug/deps/*`（L-06），
+    /// 构建脚本生成的在 `target/debug/build/<包>/out/` 里，第五层
+    static func lastBuilt(_ target: URL) -> Date? { latestModification(target, depth: 5) }
 }

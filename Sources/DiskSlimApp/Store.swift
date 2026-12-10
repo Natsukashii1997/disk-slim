@@ -363,7 +363,7 @@ final class Store: ObservableObject {
     /// 自动清理（默认关）：可用低于 60 GB、离上次至少 2 小时时，只清「看不见的」里安全、默认勾选的项；下载文件夹不动
     func autoCleanIfDue() {
         // 用户正在确认清理、或者刚清完还能撤销时不插队，下一轮再说（这时不记今天已跑）
-        guard Alerts.mayAutoCleanNow(active: alertsActive, busy: busy, confirming: ui.confirming != nil,
+        guard Alerts.mayAutoCleanNow(active: alertsActive, busy: busy, confirming: ui.confirming != nil || panelOpen, // 面板开着时用户可能正在看清单
                                      undoOffered: ui.toast?.canUndo == true, hasReport: report != nil,
                                      now: Date(), free: disk?.availableBytes, state: alertState),
               let r = report else { return }
@@ -492,7 +492,8 @@ final class Store: ObservableObject {
         }
         working = true
         ui.toast = nil
-        let cleaner = cleaner
+        // 只有确认页的按钮走到这里：删了找不回的这时才放行
+        let cleaner = Scan(home: home).cleaner(userConfirmed: true)
         Task.detached {
             let batch = cleaner.clean(list)
             await MainActor.run {

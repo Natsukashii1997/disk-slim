@@ -97,7 +97,7 @@ public struct Scan {
             for dir in urls where BuildScanner.allows(dir.path, home: home, workRoot: workRoot) {
                 let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
                 var reasons = BuildScanner.blockers(dir, runner: runner, openPaths: WorktreeScanner.openPaths(runner), processes: ps.output, now: now)
-                if ps.status != 0 { reasons.append("查不到有没有在编译") }
+                if ps.status != 0 || ps.output.isEmpty { reasons.append("查不到有没有在编译") }
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
             }
             for target in urls where target.path.hasPrefix(workRoot.path + "/") && target.lastPathComponent == "target"
@@ -113,8 +113,8 @@ public struct Scan {
     }
 
     /// 命令行和桌面应用共用的清理器。`sandbox` 为 true 时不运行清理命令（它们作用在真实电脑上）。
-    public func cleaner(sandbox: Bool = false) -> Cleaner {
+    public func cleaner(sandbox: Bool = false, userConfirmed: Bool = false) -> Cleaner {
         Cleaner(safety: SafetyGuard(home: home, workRoot: workRoot), runner: runner, log: .standard(home: home),
-                recheck: { self.recheck($0) }, allowCommands: !sandbox)
+                recheck: { self.recheck($0) }, allowCommands: !sandbox, userConfirmed: userConfirmed)
     }
 }

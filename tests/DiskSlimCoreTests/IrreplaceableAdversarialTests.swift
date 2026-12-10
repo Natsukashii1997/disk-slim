@@ -24,7 +24,8 @@ import Testing
         t.dir(".codex")
         sql("create table threads(id text primary key, rollout_path text not null, updated_at integer not null, source text not null);"
             + "create table thread_spawn_edges(parent_thread_id text not null, child_thread_id text primary key, status text not null);")
-        for r in rows { sql("insert into threads values('\(uuid(r.n))','\(abs(name(r.n)))',\(Int(ago(r.days).timeIntervalSince1970)),'\(r.source)')") }
+        // 主会话总要在库里：找不到上级的不列
+        for r in rows + (rows.contains { $0.n == 1 } ? [] : [(n: 1, source: "vscode", days: 60)]) { sql("insert into threads values('\(uuid(r.n))','\(abs(name(r.n)))',\(Int(ago(r.days).timeIntervalSince1970)),'\(r.source)')") }
         for (p, c) in edges { sql("insert into thread_spawn_edges values('\(uuid(p))','\(uuid(c))','open')") }
     }
 
@@ -66,7 +67,7 @@ import Testing
             }
             return 0
         }
-        _ = scan(run).cleaner().clean(subtasks(run))
+        _ = scan(run).cleaner(userConfirmed: true).clean(subtasks(run))
         #expect(run.deletes == [uuid(2)], "交出去的：\(run.deletes)")
     }
 
@@ -102,7 +103,7 @@ import Testing
         let mixed = Finding(area: .hidden, category: ok.category, title: "", detail: "", paths: ok.paths + [abs(name(1))], bytes: 1, risk: .confirm,
                             suggested: false, cleanup: ok.cleanup)
         let run = Runner()
-        #expect(scan(run).cleaner().clean([mixed]).items.first?.outcome == .skipped && run.deletes.isEmpty)
+        #expect(scan(run).cleaner(userConfirmed: true).clean([mixed]).items.first?.outcome == .skipped && run.deletes.isEmpty)
     }
 
     /// 真的开一个不退出的 sqlite3：WAL 里刚提交、没落回主库的要看得到；整库锁住时什么都不列
@@ -140,7 +141,7 @@ import Testing
         t.file(name(2), bytes: big, modified: ago(60))
         let run = Runner()
         run.onDelete = { _ in try? FileManager.default.removeItem(atPath: self.abs(self.name(2))); return 124 }
-        let b = scan(run).cleaner().clean(subtasks(run))
+        let b = scan(run).cleaner(userConfirmed: true).clean(subtasks(run))
         #expect(b.freedBytes >= Int64(big), "\(b.items.map(\.message))")
     }
 
@@ -156,7 +157,7 @@ import Testing
             try? FileManager.default.removeItem(atPath: self.abs(self.name(id == self.uuid(2) ? 2 : 3)))
             return 0
         }
-        _ = scan(run).cleaner().clean(subtasks(run))
+        _ = scan(run).cleaner(userConfirmed: true).clean(subtasks(run))
         #expect(!seen.isEmpty, "第二份开始删时，记录里还什么都没有")
     }
 
@@ -169,7 +170,7 @@ import Testing
         try! FileManager.default.createSymbolicLink(atPath: release + "/link", withDestinationPath: outside)
         chmod(outside, 0o555); chmod(release, 0o555); chmod(abs("Archive/repos/待删/旧"), 0o555); chmod(abs("Archive/repos/待删"), 0o750)
         let found = LeftoverScanner(home: t.url, now: today, minBytes: 0).scan()
-        let b = scan(quiet()).cleaner(sandbox: true).clean(found)
+        let b = scan(quiet()).cleaner(sandbox: true, userConfirmed: true).clean(found)
         #expect(b.items.first?.outcome == .done, "\(b.items.map(\.message))")
         #expect(mode(outside) == 0o555 && mode(abs("Archive/repos/待删")) == 0o750 && FileManager.default.fileExists(atPath: outside + "/keep.txt"))
         #expect(!FileManager.default.fileExists(atPath: abs("Archive/repos/待删/旧")))
@@ -191,7 +192,7 @@ import Testing
         let f = t.file("Archive/repos/待删/旧/sub/locked", bytes: 100)
         t.file("Archive/repos/待删/旧/a", bytes: 100)
         chflags(f.path, UInt32(UF_IMMUTABLE))
-        let b = scan(quiet()).cleaner(sandbox: true).clean(LeftoverScanner(home: t.url, now: today, minBytes: 0).scan())
+        let b = scan(quiet()).cleaner(sandbox: true, userConfirmed: true).clean(LeftoverScanner(home: t.url, now: today, minBytes: 0).scan())
         let staging = abs("Library/Application Support/disk-slim/deleting")
         #expect(b.items.first?.outcome == .failed && b.items.first?.message.contains("deleting") == true, "\(b.items.map(\.message))")
         let left = FileManager.default.enumerator(atPath: staging)?.compactMap { $0 as? String }.filter { $0.hasSuffix("locked") } ?? []
@@ -273,7 +274,7 @@ import Testing
         }
         let found = WorktreeScanner(workRoot: work, now: today, runner: run((0, "n/usr/bin/login\n"))).scan()
         #expect(found.first?.cleanup == .remove)
-        let b = scan(run((1, ""))).cleaner(sandbox: true).clean(found)
+        let b = scan(run((1, ""))).cleaner(sandbox: true, userConfirmed: true).clean(found)
         #expect(b.items.first?.outcome == .skipped, "\(b.items.map(\.message))")
         #expect(FileManager.default.fileExists(atPath: abs(wt + "/target/debug/app")))
     }

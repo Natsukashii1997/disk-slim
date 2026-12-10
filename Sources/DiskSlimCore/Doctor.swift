@@ -62,7 +62,8 @@ public struct Doctor {
         if r.status != 0 { return DoctorCheck("应用签名", .warn, "查不到") }
         return r.output.contains("Signature=adhoc")
             ? DoctorCheck("应用签名", .bad, "临时签名：每次重装，通知和完全磁盘访问权限都会作废。用 scripts/install.sh 重装一次")
-            : DoctorCheck("应用签名", .ok, "固定签名，重装不丢权限")
+            : r.output.contains("Authority=PostPane Local Signing") ? DoctorCheck("应用签名", .ok, "固定签名，重装不丢权限")
+            : DoctorCheck("应用签名", .warn, "不是打包脚本用的那张证书，权限可能要重给")
     }
 
     /// 全盘盘点多久没更新：应用在跑就该每天一份
