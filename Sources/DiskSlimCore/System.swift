@@ -388,6 +388,8 @@ public enum BeijingTime {
     public static func dayKey(_ date: Date) -> String { dayFormatter.string(from: date) }
     /// 北京时间第几天（从 1970-01-01 算起）。北京没有夏令时，按 +8 小时整除即可；用来算相隔几天
     public static func dayNumber(_ date: Date) -> Int { Int(((date.timeIntervalSince1970 + 8 * 3600) / 86_400).rounded(.down)) }
+    /// 北京时间几点（0–23）
+    public static func hour(_ date: Date) -> Int { Int(((date.timeIntervalSince1970 + 8 * 3600) / 3600).rounded(.down)) - dayNumber(date) * 24 }
     /// 把 `dayKey` 的写法读回日期（当天北京时间 0 点）；格式不对返回 nil
     public static func date(dayKey: String) -> Date? { dayFormatter.date(from: dayKey) }
     /// 图表横轴用，如「11/5」

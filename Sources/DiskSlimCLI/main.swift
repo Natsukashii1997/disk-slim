@@ -177,7 +177,7 @@ case "memory":
     let record = MemoryLog.standard(home: home).load(now: Date(), readOnly: true)
     let status = readMemoryStatus()
     let usage = MemoryAttribution.usage(listProcesses(), apps: RunningApps.current())
-    let plan = MemoryPlan.make(usage: usage, status: status, record: record, now: Date())
+    let plan = MemoryPlan.make(usage: usage, status: status, record: record, free: diskStatus(of: home)?.availableBytes, now: Date())
     if let s = status {
         print("内存压力：\(s.level.label)（已用约 \(s.usedPercent)%），共 \(formatBytes(s.totalBytes))，交换文件 \(formatBytes(s.swapUsedBytes)) / \(formatBytes(s.swapTotalBytes))")
     }
@@ -193,7 +193,7 @@ case "memory":
         switch a {
         case .sessions(let keys, let bytes): print("  \(keys.count) 个 Claude 会话半天以上没动 · \(formatBytes(bytes))")
         case .browser(let b): print("  \(b.app.name) · \(formatBytes(b.bytes))")
-        case .restart(let days, let swap): print("  \(days) 天没重启，交换文件 \(formatBytes(swap))")
+        case .restart(let r): print("  \(r.title)（\(r.days) 天没重启）")
         }
     }
     print("\n先不动：\(plan.keep.isEmpty ? "没有" : "")")

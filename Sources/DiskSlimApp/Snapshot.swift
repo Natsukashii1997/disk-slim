@@ -46,6 +46,7 @@ enum Snapshot {
         for (name, setup) in shots {
             let store = Store(readOnly: true)
             store.apply(report)
+            store.mem.status = readMemoryStatus()
             setup(store)
             let view = PanelView()
                 .overlay(alignment: .topTrailing) {

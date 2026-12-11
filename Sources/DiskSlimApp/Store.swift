@@ -276,7 +276,7 @@ final class Store: ObservableObject {
         let due = Alerts.due(now: now, free: disk?.availableBytes, samples: samples,
                              cards: report == nil ? nil : cards, state: alertState,
                              cleanable: total(findings(.picked).filter { $0.cleanup != .trash }),
-                             swap: report?.findings.first { $0.kind == .swap }?.bytes ?? 0, grown: grownOutside)
+                             swap: report?.findings.first { $0.kind == .swap }?.bytes ?? 0, restart: restartAdvice, grown: grownOutside)
         var state = alertState
         // 只有系统确实收下了才记「已发」：权限被拒时不记，打开权限后还能补发
         for a in due where !pendingAlerts.contains(a.key) {
@@ -463,9 +463,9 @@ final class Store: ObservableObject {
     func picked(_ page: Page) -> [Finding] { findings(page).filter { $0.selectable && ui.selected.contains($0.id) } }
     /// 首页「一键清理」：替你挑好的里还勾着的
     var suggestedPicks: [Finding] { picked(.picked) }
-    /// 「要你说一句」：能清的按卡片（下载按分组），清不了的（虚拟机）单列，只能选留着
+    /// 「要你说一句」：能清的按卡片（下载按分组），清不了的（虚拟机）单列，只能选留着；内存借走的硬盘走 `restartAdvice`
     var askCards: [WeeklyCard] { report.map { Weekly.cards($0.findings, decisions: decisions, now: Date(), includeSnoozed: true) } ?? [] }
-    var askInfo: [Finding] { report?.findings.filter { bucket($0) == .ask && !$0.cleanup.runnable } ?? [] }
+    var askInfo: [Finding] { report?.findings.filter { bucket($0) == .ask && !$0.cleanup.runnable && $0.kind != .swap } ?? [] }
     /// 「先不动」：看得见、看不见的都算，大的在前
     var keepList: [Finding] { (report?.findings.filter { bucket($0) == .keep } ?? []).sorted { $0.bytes > $1.bytes } }
 

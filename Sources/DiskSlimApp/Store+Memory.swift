@@ -66,12 +66,12 @@ extension Store {
         mem.status = status
         mem.usage = usage
         mem.at = Date()
-        mem.plan = MemoryPlan.make(usage: usage, status: status, record: mem.record, now: Date())
+        mem.plan = MemoryPlan.make(usage: usage, status: status, record: mem.record, free: disk?.availableBytes, now: Date())
     }
 
     private func replan() {
         guard let usage = mem.usage else { return }
-        mem.plan = MemoryPlan.make(usage: usage, status: mem.status, record: mem.record, now: Date())
+        mem.plan = MemoryPlan.make(usage: usage, status: mem.status, record: mem.record, free: disk?.availableBytes, now: Date())
     }
 
     // MARK: 动作
@@ -182,11 +182,14 @@ extension Store {
         }
     }
 
+    /// 「今晚提醒我」到点
     private func remindRestartIfDue(now: Date) {
-        guard let at = mem.record.restartRemindAt, at <= now, Notifier.shared.available else { return }
-        mem.record.restartRemindAt = nil
-        mem.record.restartQuietUntil = now.addingTimeInterval(86_400)
-        let swap = mem.status.map { formatBytes($0.swapUsedBytes) } ?? "很多"
-        Notifier.shared.send(title: "该重启一下电脑了", body: "交换文件占着 \(swap) 磁盘，重启一次就能拿回来，内存也会松快。")
+        guard Notifier.shared.available, let r = mem.record.takeRestartReminder(status: mem.status, now: now) else { return }
+        Notifier.shared.send(title: r.noticeTitle, body: r.why)
+    }
+
+    /// 借走的硬盘值得重启一次时的那一条：首页列着，够急了（`due`）才发通知
+    var restartAdvice: RestartAdvice? {
+        RestartAdvice.make(status: mem.status, free: disk?.availableBytes, record: mem.record, now: Date())
     }
 }

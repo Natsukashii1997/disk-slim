@@ -8,11 +8,13 @@ public struct AlertSettings: Codable, Equatable {
     public var growth = true
     /// 每周五 18:00 发周报（只问首页「要你说一句」里的事）
     public var weekly = true
+    /// 该重启时发通知，写明能拿回多少（`RestartAdvice`）
+    public var restart = true
     /// 自动清理「安全」的缓存和构建产物：默认关闭；打开后只在可用低于 60 GB 时执行，两次之间至少隔 2 小时（`Alerts.autoCleanGap`）
     public var autoClean = false
 
-    /// 三个会发通知的提醒有没有开着一个（自动清理不发通知）
-    public var wantsNotifications: Bool { lowSpace || growth || weekly }
+    /// 会发通知的提醒有没有开着一个（自动清理不算）
+    public var wantsNotifications: Bool { lowSpace || growth || weekly || restart }
 
     public init() {}
 
@@ -22,6 +24,7 @@ public struct AlertSettings: Codable, Equatable {
         lowSpace = (try? c.decodeIfPresent(Bool.self, forKey: .lowSpace)) ?? nil ?? true
         growth = (try? c.decodeIfPresent(Bool.self, forKey: .growth)) ?? nil ?? true
         weekly = (try? c.decodeIfPresent(Bool.self, forKey: .weekly)) ?? nil ?? true
+        restart = (try? c.decodeIfPresent(Bool.self, forKey: .restart)) ?? nil ?? true
         autoClean = (try? c.decodeIfPresent(Bool.self, forKey: .autoClean)) ?? nil ?? false
     }
 }
@@ -92,9 +95,9 @@ public enum Alerts {
     }
 
     /// 现在该发哪些提醒。`free` 为 nil（读不到磁盘）时不判断空间；`cards` 为 nil（还没扫描）时不发周报。
-    /// `cleanable` 是一键能清掉的，`swap` 是内存借走的硬盘，`grown` 是盘点里清单外一天涨了很多的目录：提醒里直接说清怎么办
+    /// `cleanable` 是一键能清掉的，`swap` 是内存借走的硬盘，`restart` 是该不该重启，`grown` 是盘点里清单外一天涨了很多的目录：提醒里直接说清怎么办
     public static func due(now: Date, free: Int64?, samples: [UsageSample], cards: [WeeklyCard]?, state: AlertState,
-                           cleanable: Int64 = 0, swap: Int64 = 0, grown: [UsageChange] = []) -> [Alert] {
+                           cleanable: Int64 = 0, swap: Int64 = 0, restart: RestartAdvice? = nil, grown: [UsageChange] = []) -> [Alert] {
         let today = BeijingTime.dayKey(now)
         let s = state.settings
         var list: [Alert] = []
@@ -105,6 +108,12 @@ public enum Alerts {
         // 今天提醒过了还在往下掉，快用光时（写文件会开始失败）再催一次；不和上面那条同时发
         if s.lowSpace, let free, free < dangerBytes, state.sent["lowSpace"] == today, state.sent["danger"] != today {
             list.append(Alert(key: "danger", day: today, title: "磁盘快满了，只剩 \(formatBytes(free))", body: lowSpaceBody(cleanable: cleanable, swap: swap)))
+        }
+
+        // 该重启了。空间提醒里已经说了重启能拿回多少，同一天不再单独催；北京时间 10 点以后才发，半夜跨天时不打扰
+        if s.restart, let restart, restart.due, BeijingTime.hour(now) >= restartFromHour, state.sent["restart"] != today,
+           state.sent["lowSpace"] != today, !list.contains(where: { $0.key == "lowSpace" }) {
+            list.append(Alert(key: "restart", day: today, title: restart.noticeTitle, body: restart.why))
         }
 
         // 今天的记录和昨天的比；位置变化超过 10 GB 才提醒。「其他」不是被跟踪的位置；
@@ -139,6 +148,8 @@ public enum Alerts {
         }
         return list
     }
+
+    static let restartFromHour = 10
 
     /// 低于 10 GB 再催一次
     public static let dangerBytes: Int64 = 10 * 1_073_741_824
