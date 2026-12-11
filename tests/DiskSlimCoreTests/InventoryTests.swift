@@ -115,6 +115,19 @@ import Testing
         #expect(r.isStale(canReadAll: true, free: 50 * gb, now: soon))
     }
 
+    /// 早先版本写的：最近一次没记下来，又没写是不是没权限盘的。分不清就按没权限算，补盘一次后就写明了
+    @Test func 旧记录分不清最近一次有没有权限_补盘一次() {
+        var r = InventoryRecord()
+        r.add(inv(["/Users/me": 190], at: daysAgo(1), free: 50 * gb))
+        r.add(inv(["/Users/me": 100], free: 50 * gb, limited: true))
+        r.attemptedLimited = nil
+        let soon = now.addingTimeInterval(60)
+        #expect(!r.isStale(canReadAll: false, free: 50 * gb, now: soon))
+        #expect(r.isStale(canReadAll: true, free: 50 * gb, now: soon))
+        r.add(inv(["/Users/me": 190], at: soon, free: 50 * gb))
+        #expect(!r.isStale(canReadAll: true, free: 50 * gb, now: soon.addingTimeInterval(60)))
+    }
+
     /// 终端没权限，跑一次 `diskslim inventory` 不该让应用把今天盘好的再盘一遍
     @Test func 今天已有完整的一份_命令行没权限盘过也不重盘() {
         var r = InventoryRecord()

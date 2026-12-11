@@ -86,10 +86,17 @@ public struct InventoryRecord: Codable, Equatable {
     /// 该不该重盘。`canReadAll` 是现在有没有完全磁盘访问权限：有了，之前没权限时盘的那次就不算数。
     /// 只看最近一次：有权限补盘过一次就回到一天一次，没记下来也不连着盘
     public func isStale(canReadAll: Bool, free: Int64?, now: Date) -> Bool {
-        guard canReadAll, attemptedLimited ?? latest?.limited ?? false else {
+        guard canReadAll, lastTryLimited else {
             return InventoryRules.isStale(latest, attemptedAt: attemptedAt, free: free, now: now)
         }
         return InventoryRules.isStale(latest.flatMap { $0.limited ? nil : $0 }, free: free, now: now)
+    }
+
+    /// 旧记录没写明的：最近一次没记下来，多半是没权限的那种，按没权限算
+    private var lastTryLimited: Bool {
+        if let attemptedLimited { return attemptedLimited }
+        guard let latest else { return false }
+        return latest.limited || (attemptedAt ?? latest.at) > latest.at
     }
 
     /// 同一天（北京时间）重盘只换最新那份，前一天的留着比。
