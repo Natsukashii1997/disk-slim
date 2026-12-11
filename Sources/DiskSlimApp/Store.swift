@@ -208,7 +208,7 @@ final class Store: ObservableObject {
     /// 盘点旧了就在后台重盘，盘完再扫一次，把清单外的大目录换成新的。调试版、离屏截图不盘
     private func takeInventoryIfStale() {
         guard alertsActive, !takingInventory, Date().timeIntervalSince(inventoryTriedAt) >= 3600,
-              InventoryRules.isStale(inventory.latest, attemptedAt: inventory.attemptedAt, free: disk?.availableBytes, now: Date()) else { return }
+              inventory.isStale(canReadAll: InventoryRules.canReadAll(home: home), free: disk?.availableBytes, now: Date()) else { return }
         takingInventory = true
         inventoryTriedAt = Date()
         let home = home

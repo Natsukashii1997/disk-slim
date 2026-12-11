@@ -92,7 +92,7 @@ case "inventory":
     let record = InventoryLog.standard(home: home).load()
     let report = scan.run()
     let bulk = report.findings.filter { $0.kind == .bulk }
-    if record.latest?.limited == false, blockedByPrivacy(home.appendingPathComponent("Library/Safari")) {
+    if record.latest?.limited == false, !InventoryRules.canReadAll(home: home) {
         print("终端没有完全磁盘访问权限，这次盘的不全，没有覆盖应用盘好的那份。下面列的是应用 \(BeijingTime.monthDay(record.latest!.at)) 盘的。")
     }
     print("清单外 2 GB 以上的目录 \(bulk.count) 处，共 \(formatBytes(total(bulk)))：")

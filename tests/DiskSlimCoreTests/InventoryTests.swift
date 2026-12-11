@@ -87,6 +87,64 @@ import Testing
         #expect(InventoryRules.isStale(inv([:], at: daysAgo(1)), free: nil, now: now))
     }
 
+    /// 2026-12-11：给了完全磁盘访问权限，当天已有一份残缺盘点，要等到第二天才重盘
+    @Test func 给了权限_没权限时盘的不算数_马上重盘() throws {
+        let soon = now.addingTimeInterval(60)
+        var r = InventoryRecord()
+        r.add(inv(["/Users/me": 100], free: 50 * gb, limited: true))
+        #expect(!r.isStale(canReadAll: false, free: 50 * gb, now: soon), "还没给权限：照旧一天一次，不然停不下来")
+        #expect(r.isStale(canReadAll: true, free: 50 * gb, now: soon))
+
+        // 早先版本写的记录没有 attemptedLimited 这个键
+        var old = r
+        old.attemptedLimited = nil
+        let read = try JSONDecoder().decode(InventoryRecord.self, from: JSONEncoder().encode(old))
+        #expect(read.isStale(canReadAll: true, free: 50 * gb, now: soon))
+
+        r.add(inv(["/Users/me": 190], at: soon, free: 50 * gb))
+        #expect(!r.isStale(canReadAll: true, free: 50 * gb, now: soon.addingTimeInterval(60)), "补盘一次就够")
+    }
+
+    /// 权限掉过：今天没权限盘的那次没记下来，手上完整的一份是昨天的
+    @Test func 权限掉了又给回来_昨天那份完整的照旧算旧了() {
+        var r = InventoryRecord()
+        r.add(inv(["/Users/me": 190], at: daysAgo(1), free: 50 * gb))
+        r.add(inv(["/Users/me": 100], free: 50 * gb, limited: true))
+        let soon = now.addingTimeInterval(60)
+        #expect(!r.isStale(canReadAll: false, free: 50 * gb, now: soon))
+        #expect(r.isStale(canReadAll: true, free: 50 * gb, now: soon))
+    }
+
+    /// 早先版本写的：最近一次没记下来，又没写是不是没权限盘的。分不清就按没权限算，补盘一次后就写明了
+    @Test func 旧记录分不清最近一次有没有权限_补盘一次() {
+        var r = InventoryRecord()
+        r.add(inv(["/Users/me": 190], at: daysAgo(1), free: 50 * gb))
+        r.add(inv(["/Users/me": 100], free: 50 * gb, limited: true))
+        r.attemptedLimited = nil
+        let soon = now.addingTimeInterval(60)
+        #expect(!r.isStale(canReadAll: false, free: 50 * gb, now: soon))
+        #expect(r.isStale(canReadAll: true, free: 50 * gb, now: soon))
+        r.add(inv(["/Users/me": 190], at: soon, free: 50 * gb))
+        #expect(!r.isStale(canReadAll: true, free: 50 * gb, now: soon.addingTimeInterval(60)))
+    }
+
+    /// 终端没权限，跑一次 `diskslim inventory` 不该让应用把今天盘好的再盘一遍
+    @Test func 今天已有完整的一份_命令行没权限盘过也不重盘() {
+        var r = InventoryRecord()
+        r.add(inv(["/Users/me": 190], at: now.addingTimeInterval(-600), free: 50 * gb))
+        r.add(inv(["/Users/me": 100], free: 50 * gb, limited: true))
+        #expect(!r.isStale(canReadAll: true, free: 50 * gb, now: now.addingTimeInterval(60)))
+    }
+
+    /// 有权限了，补盘的那次又因为别的原因没记下来：等明天，不能盘完又盘
+    @Test func 有权限补盘过但没记下来_不连着盘() {
+        var r = InventoryRecord()
+        r.add(inv(["/Users/me": 100, "/Users/me/a": 40], at: now.addingTimeInterval(-600), free: 50 * gb, limited: true))
+        r.add(Inventory(at: now, freeBytes: 50 * gb, sizes: ["/Users/me": 60 * gb], blocked: ["/Users/me/a"]))
+        #expect(r.latest?.limited == true)
+        #expect(!r.isStale(canReadAll: true, free: 50 * gb, now: now.addingTimeInterval(60)))
+    }
+
     @Test func 顶卡按放在哪分类_不笼统写清单外() {
         let i = inv(["/Users/me/Library/Application Support/x": 5, "/Users/me/Library/Containers/com.tencent.xinWeChat": 40, "/Applications": 9,
                      "/Users/me/Sandbox": 4, "/Users/me/Movies": 3, "/opt/homebrew": 3], limited: true, missed: 90 * gb)
