@@ -38,7 +38,7 @@
 |---|---|---|
 | `history.json` | `OperationLog`、`Batch`、`ItemResult`（在 `Cleaner.swift`） | 每次清理一批的结果，撤销靠它。第三批起逐项落盘：`Batch.unfinished` 为 true 表示还在清或中途断了，照样能撤销。易混：`History.swift` 里只有按上次结果校正勾选的 `applyHistory` |
 | `usage.json` | `UsageLog`、`UsageSample`（`Usage.swift`） | 每天一份可用空间和各位置大小。界面和命令行叫「涨幅」（`growth`、`GrowthPage`），是同一个功能 |
-| `inventory.json` | `InventoryLog`、`Inventory`（`Inventory.swift`） | 最近两天各一份全盘盘点。「清单外的大目录」（`Category.bulk`）从这里来；`limited` 表示盘的时候没有完全磁盘访问权限，不覆盖完整的 |
+| `inventory.json` | `InventoryLog`、`Inventory`（`Inventory.swift`） | 最近两天各一份全盘盘点。「清单外的大目录」（`Category.bulk`）从这里来；`limited` 表示盘的时候没有完全磁盘访问权限，不覆盖完整的；`attemptedLimited` 记最近一次盘的时候有没有权限，给了权限就补盘 |
 | `decisions.json` | `DecisionLog`、`Decisions`（`Decisions.swift`） | 保留、下周再问 |
 | `alerts.json` | `AlertStore`、`AlertState`（`Alerts.swift`） | 提醒开关、每条提醒上次发在哪天、自动清理上次时间 |
 | `memory.json` | `MemoryLog`、`MemoryRecord`（`MemoryRecord.swift`） | 内存曲线、应用最后使用时间、会话忙闲、几个「别问」 |

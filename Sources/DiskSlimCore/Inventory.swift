@@ -79,12 +79,24 @@ public struct InventoryRecord: Codable, Equatable {
     public var previous: Inventory?
     /// 最近一次盘的时间，盘得不全、没记下来的也算：不然权限掉了会盘完又盘，停不下来
     public var attemptedAt: Date?
+    /// 最近一次盘的时候有没有完全磁盘访问权限（没有为 true）。2026-12-11 之前写的记录没有这个键，为 nil
+    public var attemptedLimited: Bool?
     public init() {}
+
+    /// 该不该重盘。`canReadAll` 是现在有没有完全磁盘访问权限：有了，之前没权限时盘的那次就不算数。
+    /// 只看最近一次：有权限补盘过一次就回到一天一次，没记下来也不连着盘
+    public func isStale(canReadAll: Bool, free: Int64?, now: Date) -> Bool {
+        guard canReadAll, attemptedLimited ?? latest?.limited ?? false else {
+            return InventoryRules.isStale(latest, attemptedAt: attemptedAt, free: free, now: now)
+        }
+        return InventoryRules.isStale(latest.flatMap { $0.limited ? nil : $0 }, free: free, now: now)
+    }
 
     /// 同一天（北京时间）重盘只换最新那份，前一天的留着比。
     /// 没权限的命令行盘出来的是残缺的，不拿它盖掉应用盘的完整一份（G-39：量不到不等于没有）
     public mutating func add(_ new: Inventory) {
         attemptedAt = new.at
+        attemptedLimited = new.limited
         if let latest, new.worse(than: latest) { return }
         if let old = latest, BeijingTime.dayKey(old.at) != BeijingTime.dayKey(new.at) { previous = old }
         latest = new
@@ -136,7 +148,8 @@ public enum InventoryRules {
 
     /// 多久重盘：一天一次；可用空间和盘点时差了 8 GB 以上（掉得快，或刚清完），一小时后就能再盘。
     /// `attemptedAt` 是最近一次盘的时间，盘得不全没记下来的也算
-    public static func isStale(_ last: Inventory?, attemptedAt: Date? = nil, free: Int64?, now: Date) -> Bool {
+    /// 外面用 `InventoryRecord.isStale`，它还看权限变没变
+    static func isStale(_ last: Inventory?, attemptedAt: Date? = nil, free: Int64?, now: Date) -> Bool {
         guard let last, last.at <= now else { return attemptedAt.map { now.timeIntervalSince($0) >= 6 * 3600 || $0 > now } ?? true }
         let tried = max(last.at, attemptedAt.map { $0 > now ? last.at : $0 } ?? last.at)
         let age = now.timeIntervalSince(tried)
@@ -144,6 +157,11 @@ public enum InventoryRules {
         // 最近一次没记下来的，不知道那时的可用空间：等到明天
         guard let free, tried == last.at else { return false }
         return age >= 3600 && abs(last.freeBytes - free) >= Alerts.dropRescanBytes
+    }
+
+    /// 现在有没有完全磁盘访问权限。两处都看：只放行了其中一处的也不算
+    public static func canReadAll(home: URL) -> Bool {
+        !["Library/Safari", ".Trash"].contains { blockedByPrivacy(home.appendingPathComponent($0)) }
     }
 
     /// 每日记录已经在跟的位置：它们涨了由原来的提醒管，不再报成「清单外」的（废纸篓涨本来就不提醒）
@@ -168,6 +186,8 @@ public enum InventoryRules {
     /// 个别目录没权限时 `du` 退出码是 1，量到的照用
     public static func measure(home: URL, runner: CommandRunner, free: Int64?, now: Date, systemRoots: [String] = systemRoots) -> Inventory? {
         var sizes: [String: Int64] = [:], blocked: [String] = []
+        // 量之前就问：量到一半才给的权限，前面量过的还是残缺的
+        let limited = !canReadAll(home: home)
         for (root, depth) in [(home.standardizedFileURL.path, depth)] + systemRoots.map({ ($0, systemDepth) }) {
             let r = runner.run(["/bin/sh", "-c", "exec \"$@\" 2>&1", "sh", "/usr/bin/nice", "-n", "15", "/usr/bin/du", "-xk", "-I", ignored, "-d", String(depth), root], cwd: nil)
             blocked += blockedPaths(r.output)
@@ -180,7 +200,7 @@ public enum InventoryRules {
         }
         let measured = sizes.filter { sizes[parent($0.key)] == nil }.reduce(Int64(0)) { $0 + $1.value }
         return Inventory(at: now, freeBytes: free ?? 0, sizes: sizes,
-                         limited: blockedByPrivacy(home.appendingPathComponent("Library/Safari")) || blockedByPrivacy(home.appendingPathComponent(".Trash")),
+                         limited: limited,
                          missedBytes: usedOnVolume(of: home, runner: runner).map { max(0, $0 - measured) }, blocked: blocked.sorted())
     }
 
