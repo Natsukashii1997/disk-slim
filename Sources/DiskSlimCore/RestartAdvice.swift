@@ -33,19 +33,22 @@ public enum BookedRestart: Equatable {
     case wait
     /// 到点了，但约好之后已经重启过，没什么可拿回的：划掉约定，不催
     case moot
-    case send(RestartAdvice)
+    /// `booked` 是约的那个时间，送达后拿它核对是不是还是同一次约定
+    case send(RestartAdvice, booked: Date)
 }
 
 extension MemoryRecord {
     public func bookedRestart(status: MemoryStatus?, now: Date) -> BookedRestart {
         guard let at = restartRemindAt, at <= now, status != nil else { return .wait }
-        return RestartAdvice.make(status: status, free: nil, record: self, now: now).map { .send($0) } ?? .moot
+        return RestartAdvice.make(status: status, free: nil, record: self, now: now).map { .send($0, booked: at) } ?? .moot
     }
 
-    /// 约好的那条系统收下了才划掉，接下来一天不再问；没发出去的约定留着，下一轮再试
-    public mutating func bookedRestartDelivered(at now: Date) {
+    /// 约好的那条系统收下了才划掉，接下来一天不再问；没发出去的约定留着，下一轮再试。
+    /// 等系统回话时用户可能又约了新的、或选了「这周别问」：新约定不动，更长的静默不缩短
+    public mutating func bookedRestartDelivered(_ booked: Date, at now: Date) {
+        guard restartRemindAt == booked else { return }
         restartRemindAt = nil
-        restartQuietUntil = now.addingTimeInterval(86_400)
+        restartQuietUntil = max(restartQuietUntil ?? now, now.addingTimeInterval(86_400))
     }
 
     /// 该不该自动催。约了「今晚提醒我」的只按约好的发，免得到点时两条一起弹

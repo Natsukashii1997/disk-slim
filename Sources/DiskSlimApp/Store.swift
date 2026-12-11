@@ -100,7 +100,7 @@ final class Store: ObservableObject {
         didSet { if !readOnly { UserDefaults.standard.set(floatingBallOn, forKey: "floatingBallOn") } }
     }
     /// 已经交给系统、还没回音的提醒：防止回音前又发一次
-    private var pendingAlerts: Set<String> = []
+    var pendingAlerts: Set<String> = []
 
     // MARK: 内存（第 11 批）
     /// 内存页的读数、三段、记录和按钮状态

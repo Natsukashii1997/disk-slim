@@ -187,13 +187,16 @@ extension Store {
         switch mem.record.bookedRestart(status: mem.status, now: now) {
         case .wait: return
         case .moot: mem.record.restartRemindAt = nil
-        case .send(let r):
-            guard Notifier.shared.available else { return }
+        case .send(let r, let booked):
+            let key = "bookedRestart"
+            guard Notifier.shared.available, !pendingAlerts.contains(key) else { return }
+            pendingAlerts.insert(key)
             Notifier.shared.send(title: r.noticeTitle, body: r.why) { ok, _ in
                 Task { @MainActor in
+                    self.pendingAlerts.remove(key)
                     self.notificationsAllowed = ok
                     guard ok else { return }
-                    self.mem.record.bookedRestartDelivered(at: Date())
+                    self.mem.record.bookedRestartDelivered(booked, at: Date())
                     self.saveMemoryRecord()
                 }
             }

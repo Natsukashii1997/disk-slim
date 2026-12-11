@@ -100,7 +100,7 @@ private func bj(_ s: String) -> Date { ISO8601DateFormatter().date(from: s + "+0
         #expect(r.bookedRestart(status: status(daysUp: 1), now: now.addingTimeInterval(-1)) == .wait, "没到点")
         #expect(r.bookedRestart(status: nil, now: now) == .wait, "这一轮没读到内存，下一轮再说")
         #expect(r.bookedRestart(status: status(used: 0, total: 1, daysUp: 0.1), now: now) == .moot)
-        guard case .send(let a) = r.bookedRestart(status: status(daysUp: 1), now: now) else { Issue.record("该催"); return }
+        guard case .send(let a, now) = r.bookedRestart(status: status(daysUp: 1), now: now) else { Issue.record("该催"); return }
         #expect(a.bytes == 13 * gb)
     }
 
@@ -110,11 +110,23 @@ private func bj(_ s: String) -> Date { ISO8601DateFormatter().date(from: s + "+0
         let s = status(daysUp: 1)
         _ = r.bookedRestart(status: s, now: now)
         guard case .send = r.bookedRestart(status: s, now: now.addingTimeInterval(300)) else { Issue.record("没送达，该再试"); return }
-        r.bookedRestartDelivered(at: now)
+        r.bookedRestartDelivered(now, at: now)
         #expect(r.restartRemindAt == nil)
         #expect(r.bookedRestart(status: s, now: now.addingTimeInterval(300)) == .wait)
         #expect(advice(s, record: r) == nil, "接下来一天不再问")
         #expect(r.restartQuietUntil == now.addingTimeInterval(86_400))
+    }
+
+    /// 审查 P2-02：等系统回话时用户又改了主意，晚到的回话不能冲掉新选择
+    @Test func 送达回话来晚了_不动新约定_不缩短这周别问() {
+        let later = now.addingTimeInterval(3600), week = now.addingTimeInterval(7 * 86_400)
+        var rebooked = booked(at: later)
+        rebooked.bookedRestartDelivered(now, at: now)
+        #expect(rebooked == booked(at: later))
+        var quiet = booked(at: now)
+        quiet.restartQuietUntil = week
+        quiet.bookedRestartDelivered(now, at: now)
+        #expect(quiet.restartRemindAt == nil && quiet.restartQuietUntil == week)
     }
 
     /// 审查 P2-01：到点那一刻自动检查先跑到，也只发约好的那一条
@@ -123,7 +135,7 @@ private func bj(_ s: String) -> Date { ISO8601DateFormatter().date(from: s + "+0
         var r = booked(at: now)
         #expect(r.restartToAnnounce(status: s, free: 100 * gb, now: now) == nil)
         #expect(r.restartToAnnounce(status: s, free: 100 * gb, now: now.addingTimeInterval(600)) == nil, "还没送达，仍归约好的那条管")
-        r.bookedRestartDelivered(at: now)
+        r.bookedRestartDelivered(now, at: now)
         #expect(r.restartToAnnounce(status: s, free: 100 * gb, now: now.addingTimeInterval(600)) == nil)
         #expect(record.restartToAnnounce(status: s, free: 100 * gb, now: now) != nil)
         #expect(record.restartToAnnounce(status: status(daysUp: 2), free: 100 * gb, now: now) == nil, "没到 3 天")
