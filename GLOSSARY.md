@@ -84,5 +84,5 @@
 
 - 「第 N 批」：`docs/PRD.md` 第 7 节的分批计划。
 - 「B1～B12」：`docs/reviews/2026-11-05-全面审查与优化建议.md` 的问题编号。
-- 「审查高 / 中 / 低 N」：第 11 批内存的独立审查编号，清单在 `CURRENT.md`「第 11 批：内存」一节。
+- 「审查高 / 中 / 低 N」：第 11 批内存的独立审查编号，清单在 `docs/history/CURRENT-2026-11-18至2026-11-28.md`「第 11 批：内存」一节。
 - 「L-xx」：`docs/LESSONS.md`；「G-xx」：全局坑 `agent-kit/LESSONS.md`。
