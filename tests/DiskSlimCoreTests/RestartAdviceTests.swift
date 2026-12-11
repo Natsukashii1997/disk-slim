@@ -67,32 +67,66 @@ private func bj(_ s: String) -> Date { ISO8601DateFormatter().date(from: s + "+0
         #expect(due(off, at: now, a).isEmpty)
     }
 
-    @Test func 空间提醒里已经说了重启_当天不再单独催() {
+    @Test func 空间提醒里说过重启的_当天不再单独催() {
         let a = advice(status(daysUp: 3))
         let both = Alerts.due(now: now, free: 20 * gb, samples: [], cards: nil, state: AlertState(), swap: 13 * gb, restart: a)
         #expect(both.map(\.key) == ["lowSpace"] && both[0].body.contains("13.0 GB"))
         var state = AlertState()
-        state.sent["lowSpace"] = "2026-12-11"
+        state.delivered(both[0], at: now)
+        #expect(state.deliveredAt == now)
         #expect(Alerts.due(now: now, free: 40 * gb, samples: [], cards: nil, state: state, swap: 13 * gb, restart: a).isEmpty)
     }
 
-    @Test func 今晚提醒我_到点催一次_已经重启过就不催() {
+    /// 审查 P1-01：上午空间告急时借走的还不多，提醒里没提重启；下午涨上来了，不能被它压掉
+    @Test func 空间提醒里没提重启的_后来该重启了照催() {
+        var state = AlertState()
+        let morning = Alerts.due(now: bj("2026-12-11T10:30:00"), free: 20 * gb, samples: [], cards: nil, state: state, swap: 7 * gb, restart: nil)
+        #expect(morning.map(\.key) == ["lowSpace"] && !morning[0].body.contains("重启"))
+        state.delivered(morning[0], at: now)
+        let later = Alerts.due(now: now, free: 20 * gb, samples: [], cards: nil, state: state, swap: 13 * gb, restart: advice(status(daysUp: 1), free: 20))
+        #expect(later.map(\.key) == ["restart"])
+    }
+
+    func booked(at: Date) -> MemoryRecord {
         var r = record
-        r.restartRemindAt = now
-        r.restartQuietUntil = now
-        var early = r
-        #expect(early.takeRestartReminder(status: status(daysUp: 1), now: now.addingTimeInterval(-1)) == nil && early == r, "没到点不动")
-        var unread = r
-        #expect(unread.takeRestartReminder(status: nil, now: now) == nil && unread == r, "这一轮没读到内存，下一轮再说")
+        r.restartRemindAt = at
+        r.restartQuietUntil = at
+        return r
+    }
 
-        var rebooted = r
-        #expect(rebooted.takeRestartReminder(status: status(used: 0, total: 1, daysUp: 0.1), now: now) == nil)
-        #expect(rebooted.restartRemindAt == nil, "约定划掉，不再反复看")
+    @Test func 今晚提醒我_到点才催_已经重启过就不催() {
+        let r = booked(at: now)
+        #expect(record.bookedRestart(status: status(daysUp: 5), now: now) == .wait, "没约")
+        #expect(r.bookedRestart(status: status(daysUp: 1), now: now.addingTimeInterval(-1)) == .wait, "没到点")
+        #expect(r.bookedRestart(status: nil, now: now) == .wait, "这一轮没读到内存，下一轮再说")
+        #expect(r.bookedRestart(status: status(used: 0, total: 1, daysUp: 0.1), now: now) == .moot)
+        guard case .send(let a) = r.bookedRestart(status: status(daysUp: 1), now: now) else { Issue.record("该催"); return }
+        #expect(a.bytes == 13 * gb)
+    }
 
-        let got = r.takeRestartReminder(status: status(daysUp: 1), now: now)
-        #expect(got?.bytes == 13 * gb)
-        #expect(r.restartRemindAt == nil && r.restartQuietUntil == now.addingTimeInterval(86_400))
-        #expect(r.takeRestartReminder(status: status(daysUp: 1), now: now) == nil)
+    /// 审查 P1-02：通知没发出去（比如权限被拒），约定不能丢
+    @Test func 约好的没发出去_下一轮还会再试_发出去了才划掉() {
+        var r = booked(at: now)
+        let s = status(daysUp: 1)
+        _ = r.bookedRestart(status: s, now: now)
+        guard case .send = r.bookedRestart(status: s, now: now.addingTimeInterval(300)) else { Issue.record("没送达，该再试"); return }
+        r.bookedRestartDelivered(at: now)
+        #expect(r.restartRemindAt == nil)
+        #expect(r.bookedRestart(status: s, now: now.addingTimeInterval(300)) == .wait)
+        #expect(advice(s, record: r) == nil, "接下来一天不再问")
+        #expect(r.restartQuietUntil == now.addingTimeInterval(86_400))
+    }
+
+    /// 审查 P2-01：到点那一刻自动检查先跑到，也只发约好的那一条
+    @Test func 约了今晚_到点时自动那条让开() {
+        let s = status(daysUp: 5)
+        var r = booked(at: now)
+        #expect(r.restartToAnnounce(status: s, free: 100 * gb, now: now) == nil)
+        #expect(r.restartToAnnounce(status: s, free: 100 * gb, now: now.addingTimeInterval(600)) == nil, "还没送达，仍归约好的那条管")
+        r.bookedRestartDelivered(at: now)
+        #expect(r.restartToAnnounce(status: s, free: 100 * gb, now: now.addingTimeInterval(600)) == nil)
+        #expect(record.restartToAnnounce(status: s, free: 100 * gb, now: now) != nil)
+        #expect(record.restartToAnnounce(status: status(daysUp: 2), free: 100 * gb, now: now) == nil, "没到 3 天")
     }
 
     @Test func 旧设置文件没有这个开关_当打开() throws {

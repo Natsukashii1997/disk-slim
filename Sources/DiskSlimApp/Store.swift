@@ -276,7 +276,8 @@ final class Store: ObservableObject {
         let due = Alerts.due(now: now, free: disk?.availableBytes, samples: samples,
                              cards: report == nil ? nil : cards, state: alertState,
                              cleanable: total(findings(.picked).filter { $0.cleanup != .trash }),
-                             swap: report?.findings.first { $0.kind == .swap }?.bytes ?? 0, restart: restartAdvice, grown: grownOutside)
+                             swap: mem.status?.swapTotalBytes ?? 0,
+                             restart: mem.record.restartToAnnounce(status: mem.status, free: disk?.availableBytes, now: now), grown: grownOutside)
         var state = alertState
         // 只有系统确实收下了才记「已发」：权限被拒时不记，打开权限后还能补发
         for a in due where !pendingAlerts.contains(a.key) {
@@ -287,8 +288,7 @@ final class Store: ObservableObject {
                     self.notificationsAllowed = ok
                     guard ok else { return }
                     var s = self.alertState
-                    s.sent[a.key] = a.day
-                    s.deliveredAt = Date()
+                    s.delivered(a, at: Date())
                     self.saveAlerts(s)
                 }
             }

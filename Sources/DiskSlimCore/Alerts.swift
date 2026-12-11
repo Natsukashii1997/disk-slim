@@ -42,6 +42,13 @@ public struct AlertState: Codable, Equatable {
 
     public init() {}
 
+    /// 系统收下了这条提醒
+    public mutating func delivered(_ a: Alert, at now: Date) {
+        sent[a.key] = a.day
+        if a.tellsRestart { sent["restart"] = a.day }
+        deliveredAt = now
+    }
+
     /// 宽松地读：缺字段或某个字段坏了只用那个字段的默认值，不把开关和「发过」记录一起丢掉
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -78,6 +85,8 @@ public struct Alert: Equatable {
     public let day: String
     public let title: String
     public let body: String
+    /// 正文里已经说了重启能拿回多少：发出去后当天不再单独催重启
+    public var tellsRestart = false
 }
 
 public enum Alerts {
@@ -100,19 +109,22 @@ public enum Alerts {
                            cleanable: Int64 = 0, swap: Int64 = 0, restart: RestartAdvice? = nil, grown: [UsageChange] = []) -> [Alert] {
         let today = BeijingTime.dayKey(now)
         let s = state.settings
+        let tellsRestart = swap >= Finding.swapAskBytes
         var list: [Alert] = []
 
         if s.lowSpace, let free, free < lowSpaceBytes, state.sent["lowSpace"] != today {
-            list.append(Alert(key: "lowSpace", day: today, title: "磁盘只剩 \(formatBytes(free))", body: lowSpaceBody(cleanable: cleanable, swap: swap)))
+            list.append(Alert(key: "lowSpace", day: today, title: "磁盘只剩 \(formatBytes(free))",
+                              body: lowSpaceBody(cleanable: cleanable, swap: swap), tellsRestart: tellsRestart))
         }
         // 今天提醒过了还在往下掉，快用光时（写文件会开始失败）再催一次；不和上面那条同时发
         if s.lowSpace, let free, free < dangerBytes, state.sent["lowSpace"] == today, state.sent["danger"] != today {
-            list.append(Alert(key: "danger", day: today, title: "磁盘快满了，只剩 \(formatBytes(free))", body: lowSpaceBody(cleanable: cleanable, swap: swap)))
+            list.append(Alert(key: "danger", day: today, title: "磁盘快满了，只剩 \(formatBytes(free))",
+                              body: lowSpaceBody(cleanable: cleanable, swap: swap), tellsRestart: tellsRestart))
         }
 
-        // 该重启了。空间提醒里已经说了重启能拿回多少，同一天不再单独催；北京时间 10 点以后才发，半夜跨天时不打扰
+        // 该重启了。空间提醒里说过重启能拿回多少的，同一天不再单独催（没说到的照催）；北京时间 10 点以后才发，半夜跨天时不打扰
         if s.restart, let restart, restart.due, BeijingTime.hour(now) >= restartFromHour, state.sent["restart"] != today,
-           state.sent["lowSpace"] != today, !list.contains(where: { $0.key == "lowSpace" }) {
+           !list.contains(where: \.tellsRestart) {
             list.append(Alert(key: "restart", day: today, title: restart.noticeTitle, body: restart.why))
         }
 

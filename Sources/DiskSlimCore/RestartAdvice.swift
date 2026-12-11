@@ -27,14 +27,30 @@ public struct RestartAdvice: Equatable {
     public var noticeTitle: String { "该重启电脑了，能拿回 \(formatBytes(bytes))" }
 }
 
+/// 「今晚提醒我」这次约定现在该怎么办
+public enum BookedRestart: Equatable {
+    /// 没约、没到点，或这一轮没读到内存
+    case wait
+    /// 到点了，但约好之后已经重启过，没什么可拿回的：划掉约定，不催
+    case moot
+    case send(RestartAdvice)
+}
+
 extension MemoryRecord {
-    /// 「今晚提醒我」到点了没有：到点就划掉这次约定。约好之后已经重启过、没什么可拿回的，返回 nil，不再催；
-    /// 要催的，接下来一天不再问
-    public mutating func takeRestartReminder(status: MemoryStatus?, now: Date) -> RestartAdvice? {
-        guard let at = restartRemindAt, at <= now, status != nil else { return nil }
+    public func bookedRestart(status: MemoryStatus?, now: Date) -> BookedRestart {
+        guard let at = restartRemindAt, at <= now, status != nil else { return .wait }
+        return RestartAdvice.make(status: status, free: nil, record: self, now: now).map { .send($0) } ?? .moot
+    }
+
+    /// 约好的那条系统收下了才划掉，接下来一天不再问；没发出去的约定留着，下一轮再试
+    public mutating func bookedRestartDelivered(at now: Date) {
         restartRemindAt = nil
-        guard let advice = RestartAdvice.make(status: status, free: nil, record: self, now: now) else { return nil }
         restartQuietUntil = now.addingTimeInterval(86_400)
-        return advice
+    }
+
+    /// 该不该自动催。约了「今晚提醒我」的只按约好的发，免得到点时两条一起弹
+    public func restartToAnnounce(status: MemoryStatus?, free: Int64?, now: Date) -> RestartAdvice? {
+        guard restartRemindAt == nil, let r = RestartAdvice.make(status: status, free: free, record: self, now: now), r.due else { return nil }
+        return r
     }
 }

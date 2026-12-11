@@ -182,13 +182,25 @@ extension Store {
         }
     }
 
-    /// 「今晚提醒我」到点
+    /// 「今晚提醒我」到点。系统确实收下了才划掉约定，没发出去的下一轮（5 分钟后）再试
     private func remindRestartIfDue(now: Date) {
-        guard Notifier.shared.available, let r = mem.record.takeRestartReminder(status: mem.status, now: now) else { return }
-        Notifier.shared.send(title: r.noticeTitle, body: r.why)
+        switch mem.record.bookedRestart(status: mem.status, now: now) {
+        case .wait: return
+        case .moot: mem.record.restartRemindAt = nil
+        case .send(let r):
+            guard Notifier.shared.available else { return }
+            Notifier.shared.send(title: r.noticeTitle, body: r.why) { ok, _ in
+                Task { @MainActor in
+                    self.notificationsAllowed = ok
+                    guard ok else { return }
+                    self.mem.record.bookedRestartDelivered(at: Date())
+                    self.saveMemoryRecord()
+                }
+            }
+        }
     }
 
-    /// 借走的硬盘值得重启一次时的那一条：首页列着，够急了（`due`）才发通知
+    /// 借走的硬盘值得重启一次时，首页列的那一条（发不发通知看 `restartToAnnounce`）
     var restartAdvice: RestartAdvice? {
         RestartAdvice.make(status: mem.status, free: disk?.availableBytes, record: mem.record, now: Date())
     }

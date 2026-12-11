@@ -32,7 +32,8 @@
 
 - 时间：开工 `2026-12-11 15:33`。★ 来由：重启提示原来藏在内存页，要连开 3 天才出、要先点「今晚提醒我」才发通知；磁盘首页那条排在最后，按钮是对不上的「还要用，留着」。
 - 改了哪些文件：新增 `RestartAdvice.swift`（该不该重启、能拿回多少，首页、内存页、通知都从这里取）；`Alerts.swift`（多一种提醒和开关）、`MemoryPlan.swift`、`MemoryRules.swift`、`System.swift`（北京时间几点）；应用 `Store+Memory.swift`、`Store.swift`、`Views.swift`（首页「要你说一句」第一条、提醒设置多一个开关）、`MemoryViews.swift`、`Notifier.swift`（示例多一条）、`Snapshot.swift`；命令行 `memory`；PRD、GLOSSARY、AGENTS 同步。
-- 测试：`scripts/test.sh` 原样 `✔ Test run with 474 tests in 62 suites passed`（原 466，新增 8 条；`MemoryTests` 改了 2 处：示例状态的交换文件总大小跟着参数走，重启那条断言换成新类型，天数和字节数的期望值没变）；`node --test tests/*.test.mjs` 原样 `ℹ pass 11` / `ℹ fail 0`；`node scripts/check-rules.mjs`「通用规则检查通过」。故意改坏四处（按用掉的算、重启过照催、半夜也发、空间提醒后再催），测试都变红。
+- 测试：`scripts/test.sh` 原样 `✔ Test run with 477 tests in 62 suites passed`（原 466，新增 11 条；`MemoryTests` 改了 2 处：示例状态的交换文件总大小跟着参数走，重启那条断言换成新类型，天数和字节数的期望值没变）；`node --test tests/*.test.mjs` 原样 `ℹ pass 11` / `ℹ fail 0`；`node scripts/check-rules.mjs`「通用规则检查通过」。故意改坏六处（按用掉的算、重启过照催、半夜也发、空间提醒后再催、空间提醒一律压掉重启、约了今晚自动那条不让开），测试都变红。
+- 审查：ChatGPT 第 1 轮返修（受审 `f6d5b55`）：P1 两条（空间提醒没提重启也把重启提醒压掉；「今晚提醒我」先划掉约定再发，没发出去就丢了）、P2 一条（到点时自动和约好的两条可能一起弹），都已修。
 - 顺带修好的：内存页的「能拿回」原来按用掉的算（当天 11.4 GB），实际占着硬盘的是 13 个 1 GB 的交换文件，共 13.0 GB；「今晚提醒我」到点不看是否已经重启过，重启完仍会催。
 - 没测到的：真实条件触发的重启通知，要等开机满 3 天，或可用低于 60 GB 且开机满 1 天。
 - 截图：`evidence/2026-12-11-restart-hint/before/`、`after/`。
