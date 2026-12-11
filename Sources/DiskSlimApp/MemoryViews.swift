@@ -209,8 +209,8 @@ struct MemoryHome: View {
                     "收掉后在 Claude 里给它发消息，就会接着聊。", "收掉", "留着")
         case .browser(let b):
             return ("\(b.app.name) · \(formatBytes(b.bytes))", "退出后再打开会恢复标签页，正在填的表单会丢。", "退出 \(b.app.name)", "还在用")
-        case .restart(let days, let swap):
-            return ("\(days) 天没重启，交换文件占磁盘 \(formatBytes(swap))", "找空档重启一次，能拿回这些磁盘，内存也会松快。", "今晚提醒我", "这周别问")
+        case .restart(let r):
+            return (r.title, r.why, "今晚提醒我", "这周别问")
         }
     }
 

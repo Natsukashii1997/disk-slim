@@ -66,12 +66,12 @@ extension Store {
         mem.status = status
         mem.usage = usage
         mem.at = Date()
-        mem.plan = MemoryPlan.make(usage: usage, status: status, record: mem.record, now: Date())
+        mem.plan = MemoryPlan.make(usage: usage, status: status, record: mem.record, free: disk?.availableBytes, now: Date())
     }
 
     private func replan() {
         guard let usage = mem.usage else { return }
-        mem.plan = MemoryPlan.make(usage: usage, status: mem.status, record: mem.record, now: Date())
+        mem.plan = MemoryPlan.make(usage: usage, status: mem.status, record: mem.record, free: disk?.availableBytes, now: Date())
     }
 
     // MARK: 动作
@@ -182,11 +182,29 @@ extension Store {
         }
     }
 
+    /// 「今晚提醒我」到点。系统确实收下了才划掉约定，没发出去的下一轮（5 分钟后）再试
     private func remindRestartIfDue(now: Date) {
-        guard let at = mem.record.restartRemindAt, at <= now, Notifier.shared.available else { return }
-        mem.record.restartRemindAt = nil
-        mem.record.restartQuietUntil = now.addingTimeInterval(86_400)
-        let swap = mem.status.map { formatBytes($0.swapUsedBytes) } ?? "很多"
-        Notifier.shared.send(title: "该重启一下电脑了", body: "交换文件占着 \(swap) 磁盘，重启一次就能拿回来，内存也会松快。")
+        switch mem.record.bookedRestart(status: mem.status, now: now) {
+        case .wait: return
+        case .moot: mem.record.restartRemindAt = nil
+        case .send(let r, let booked):
+            let key = "bookedRestart"
+            guard Notifier.shared.available, !pendingAlerts.contains(key) else { return }
+            pendingAlerts.insert(key)
+            Notifier.shared.send(title: r.noticeTitle, body: r.why) { ok, _ in
+                Task { @MainActor in
+                    self.pendingAlerts.remove(key)
+                    self.notificationsAllowed = ok
+                    guard ok else { return }
+                    self.mem.record.bookedRestartDelivered(booked, at: Date())
+                    self.saveMemoryRecord()
+                }
+            }
+        }
+    }
+
+    /// 借走的硬盘值得重启一次时，首页列的那一条（发不发通知看 `restartToAnnounce`）
+    var restartAdvice: RestartAdvice? {
+        RestartAdvice.make(status: mem.status, free: disk?.availableBytes, record: mem.record, now: Date())
     }
 }

@@ -28,7 +28,7 @@ public enum MemoryAsk: Equatable {
     /// 闲着的 Claude Code 会话（`keys` 是 pid@启动时间，执行前要再核对）
     case sessions(keys: [String], bytes: Int64)
     case browser(AppMemory)
-    case restart(days: Int, swapBytes: Int64)
+    case restart(RestartAdvice)
 
     public var id: String {
         switch self {
@@ -61,7 +61,7 @@ public struct MemoryPlan: Equatable {
     public var pickedBytes: Int64 { picked.reduce(0) { $0 + $1.bytes } }
     public var keepBytes: Int64 { keep.reduce(0) { $0 + $1.bytes } }
 
-    public static func make(usage: MemoryUsage, status: MemoryStatus?, record: MemoryRecord, now: Date) -> MemoryPlan {
+    public static func make(usage: MemoryUsage, status: MemoryStatus?, record: MemoryRecord, free: Int64? = nil, now: Date) -> MemoryPlan {
         var picked: [AppMemory] = []
         var asks: [MemoryAsk] = []
         var keep: [MemoryKeepItem] = []
@@ -121,11 +121,7 @@ public struct MemoryPlan: Equatable {
             keep.append(MemoryKeepItem(name: "虚拟机", bundleID: nil, bytes: usage.vmBytes, reason: .vm))
         }
 
-        // 重启：交换文件大、又开机很久
-        if let s = status, let boot = s.bootedAt, s.swapUsedBytes >= MemoryRules.restartSwap,
-           now.timeIntervalSince(boot) >= MemoryRules.restartUptime, !(record.restartQuietUntil.map { $0 > now } ?? false) {
-            asks.append(.restart(days: Int(now.timeIntervalSince(boot) / 86_400), swapBytes: s.swapUsedBytes))
-        }
+        if let r = RestartAdvice.make(status: status, free: free, record: record, now: now), r.due { asks.append(.restart(r)) }
 
         var top: [MemoryTopItem] = usage.apps.map { MemoryTopItem(kind: .app($0.app.bundleID), name: $0.app.name, bytes: $0.bytes) }
         if !usage.sessions.isEmpty {

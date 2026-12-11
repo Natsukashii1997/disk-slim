@@ -16,7 +16,7 @@ import Testing
         ProcInfo(pid: pid, ppid: ppid, path: path, footprint: bytes, cpuNanos: cpu, startedAt: start)
     }
     func status(swap: Int64 = 0, bootDaysAgo: Double = 1, level: MemoryLevel = .tight) -> MemoryStatus {
-        MemoryStatus(totalBytes: 24 * gb, level: level, usedPercent: 70, swapUsedBytes: swap, swapTotalBytes: 30 * gb,
+        MemoryStatus(totalBytes: 24 * gb, level: level, usedPercent: 70, swapUsedBytes: swap / 2, swapTotalBytes: swap,
                      bootedAt: now.addingTimeInterval(-bootDaysAgo * 86_400))
     }
     /// 一天前开始记录，什么应用都没切到前台过；Obsidian（1 号）一天没在后台忙过
@@ -182,7 +182,7 @@ import Testing
 
     @Test func 交换文件大且开机3天以上提醒重启_这周别问后不提() {
         let s = status(swap: 29 * gb, bootDaysAgo: 3.7)
-        #expect(plan([], status: s).asks == [.restart(days: 3, swapBytes: 29 * gb)])
+        #expect(plan([], status: s).asks == [.restart(RestartAdvice(days: 3, bytes: 29 * gb, due: true))])
         #expect(plan([], status: status(swap: 29 * gb, bootDaysAgo: 1)).asks.isEmpty)
         #expect(plan([], status: status(swap: 2 * gb, bootDaysAgo: 10)).asks.isEmpty)
         var r = record()

@@ -350,7 +350,7 @@ struct HomeView: View {
     private func decideCard(_ t: Tone) -> some View {
         VStack(spacing: 0) {
             picked(t).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 14)
-            let askCount = store.askCards.count + store.askInfo.count
+            let askCount = store.askCards.count + store.askInfo.count + (store.restartAdvice == nil ? 0 : 1)
             // 还没有扫描结果（刚清理完正在重扫）时不说「没有」「0 KB」，免得像真的清空了
             let scanned = store.report != nil
             drawerRow(t, .ask, title: "要你说一句",
@@ -374,7 +374,7 @@ struct HomeView: View {
     static let afterScan = "扫描完就有"
 
     private var askSub: String {
-        (store.askCards.map(\.title) + store.askInfo.map(\.title)).joined(separator: "、")
+        ([store.restartAdvice?.title].compactMap { $0 } + store.askCards.map(\.title) + store.askInfo.map(\.title)).joined(separator: "、")
     }
 
     @ViewBuilder private func picked(_ t: Tone) -> some View {
@@ -457,6 +457,12 @@ struct HomeView: View {
 
     private func askDrawer(_ t: Tone) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let r = store.restartAdvice {
+                question(title: r.title, why: r.why) {
+                    Button("今晚提醒我") { store.answer(.restart(r), yes: true) }.buttonStyle(ChipButton(primary: true))
+                    Button("这周别问") { store.answer(.restart(r), yes: false) }.buttonStyle(ChipButton())
+                }
+            }
             ForEach(store.askCards) { card in
                 question(title: "\(card.title) · \(formatBytes(card.bytes))", why: card.why) {
                     if card.findings.allSatisfy({ $0.area == .downloads }) {
@@ -477,7 +483,7 @@ struct HomeView: View {
                     Button("还要用，留着") { store.keep(f) }.buttonStyle(ChipButton(primary: true))
                 }
             }
-            if store.askCards.isEmpty && store.askInfo.isEmpty {
+            if store.askCards.isEmpty && store.askInfo.isEmpty && store.restartAdvice == nil {
                 Text("现在没有要问你的，有新的会在周五通知你。").font(.system(size: 11.5)).foregroundStyle(.secondary)
             }
         }
@@ -1166,6 +1172,8 @@ struct AlertsPage: View {
                 toggle(\.lowSpace, s.lowSpace, "可用低于 30 GB 时发通知", "一天一次；当天又掉到 10 GB 以下再催一次")
                 toggle(\.growth, s.growth, "某个位置一天涨超过 10 GB 时发通知", "比如某个项目一天多开了几个 worktree")
                 toggle(\.weekly, s.weekly, "每周五 18:00 发周报", "有待决定的事才发；那时没开着应用，之后打开会补发")
+                toggle(\.restart, s.restart, "该重启时发通知",
+                       "内存借走 8 GB 以上硬盘，又 3 天没重启时提醒，写明能拿回多少；可用低于 60 GB 时，1 天没重启就提醒。一天一次")
                 toggle(\.autoClean, s.autoClean, "自动清理缓存和构建产物",
                        "打开后只在可用低于 60 GB 时清，两次至少隔 2 小时。只清删了会自己长回来的：应用缓存、闲置的编译产物、旧日志。下载文件夹、旧安装包、归档、对话记录都不动。清掉的不能撤销。")
                 switchRow(store.floatingBallOn, "显示桌面悬浮球",

@@ -17,9 +17,10 @@ public enum MemoryRules {
     public static let busyCPU = 0.05
     /// 两次采样隔了 15 分钟以上就看不准忙闲，当忙过
     public static let longGap: TimeInterval = 15 * 60
-    /// 交换文件 8 GB 以上、开机 3 天以上：提醒重启
+    /// 内存借走 8 GB 以上硬盘、开机 3 天以上：提醒重启；可用低于 60 GB 时开机满 1 天就提醒（`RestartAdvice`）
     public static let restartSwap: Int64 = 8 * gb
     public static let restartUptime: TimeInterval = 3 * 86_400
+    public static let restartUptimeLow: TimeInterval = 86_400
     public static let curveWindow: TimeInterval = 24 * 3600
 
     /// 「今晚提醒我」：北京时间今天 22:00；已经过了就一小时后
