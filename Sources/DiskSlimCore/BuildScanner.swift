@@ -142,11 +142,23 @@ public struct BuildScanner {
         return list.filter { !Self.underShared($0.1.path, home: home) }
     }
 
-    /// 路径在 `~/.cargo/build` 里面（含它本身）。不分大小写比：macOS 默认不分大小写，`~/.cargo/BUILD` 就是同一个目录（审查 #42 第 5 轮 P1）
+    /// 路径在 `~/.cargo/build` 里面（含它本身）。两种认法有一个认出来就算：
+    /// - 字符串不分大小写比（macOS 默认卷不分大小写）；
+    /// - 按文件系统身份比：从这个路径往上一层层找，哪一层和 `~/.cargo/build` 是同一个目录（设备号 + 节点号）就算。
+    ///   路径换个写法（`/System/Volumes/Data/Users/…`、看着一样的字母、大小写）都指向同一个目录，字符串比不全（审查 #42 第 5、6 轮 P1）
     static func underShared(_ path: String, home: URL) -> Bool {
         let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents.map { $0.lowercased() }
         let r = sharedRoot(home).standardizedFileURL.pathComponents.map { $0.lowercased() }
-        return p.count >= r.count && Array(p.prefix(r.count)) == r
+        if p.count >= r.count && Array(p.prefix(r.count)) == r { return true }
+        var root = stat()
+        guard stat(sharedRoot(home).path, &root) == 0 else { return false }
+        var u = URL(fileURLWithPath: path).standardizedFileURL
+        while true {
+            var st = stat()
+            if lstat(u.path, &st) == 0, st.st_dev == root.st_dev, st.st_ino == root.st_ino { return true }
+            if u.path == "/" { return false }
+            u.deleteLastPathComponent()
+        }
     }
 
     private static func subdirs(_ dir: URL) -> [URL] {

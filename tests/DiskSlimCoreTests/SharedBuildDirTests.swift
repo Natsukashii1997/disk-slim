@@ -157,4 +157,30 @@ import Testing
         #expect(Usage.version == 3)
         #expect(!Usage.changes(from: old, to: new).contains { $0.name.contains("共用") })
     }
+
+    // MARK: - 第 6 轮审查（Codex，受审 d7b7a0e）
+
+    @Test func 路径换个写法也认得是同一个地方() throws {
+        make()
+        // 同一个目录的另一种写法：经过一个指向主目录的链接（真机上 /System/Volumes/Data/Users/… 和 /Users/… 是同一个目录，效果一样）
+        let alias = t.url.appendingPathComponent("alias-home")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: home)
+        for p in [alias.appendingPathComponent(".cargo/build/postpane").path,
+                  alias.appendingPathComponent(".cargo/build/target").path,
+                  alias.appendingPathComponent(".cargo/build").path] {
+            #expect(BuildScanner.underShared(p, home: home), "\(p)")
+            #expect(SafetyGuard(home: home, workRoot: work).refusal(for: finding(p)) != nil, "\(p)")
+        }
+        #expect(!BuildScanner.underShared(home.appendingPathComponent(".cargo/registry").path, home: home))
+        #expect(!BuildScanner.underShared(work.appendingPathComponent("p/target").path, home: home))
+    }
+
+    @Test func 工作根设到cargo目录时_worktree规则认到的也不进预览() {
+        let root = home.appendingPathComponent(".cargo")
+        t.file(".cargo/build/Cargo.toml")
+        t.file(".cargo/build/.claude/worktrees/wt/Cargo.toml")
+        t.file(".cargo/build/.claude/worktrees/wt/target/debug/app", bytes: 100, modified: daysAgo(10))
+        let report = Scan(home: home, workRoot: root, meta: FakeMetadata(), runner: healthyRunner(), memory: { nil }).run(now: now)
+        #expect(!report.findings.contains { $0.cleanup != Cleanup.none && $0.paths.contains { $0.contains("/.cargo/build/") } })
+    }
 }
