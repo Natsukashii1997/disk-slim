@@ -49,7 +49,7 @@ public struct Scan {
         // 盘点里减掉清单已经列过的，剩下的大目录单列，两边加起来不重复算
         var covered: [String: Int64] = [:]
         for f in known where f.area == .hidden && f.kind != .codexSubtasks { // 子任务记录已经算在 Codex 对话记录里
-            for (i, p) in f.paths.enumerated() { covered[URL(fileURLWithPath: p).standardizedFileURL.path] = i == 0 ? f.bytes : 0 }
+            for (i, p) in f.paths.enumerated() { covered[Self.inventoryKey(p)] = i == 0 ? f.bytes : 0 }
         }
         covered[downloads.standardizedFileURL.path] = downloadsBytes ?? 0
         covered[trash.standardizedFileURL.path] = trashBytes ?? 0
@@ -59,6 +59,13 @@ public struct Scan {
                           downloadsBytes: downloadsBytes, trashBytes: trashBytes,
                           needsAccess: [("下载文件夹", downloads), ("废纸篓", home.appendingPathComponent(".Trash"))]
                             .filter { blockedByPrivacy($0.1) }.map(\.0))
+    }
+
+    /// 和盘点里的路径同一种写法。规范化会把存在的 `/private/var/…` 改写成 `/var/…`，盘点（`du`）记的是 `/private/…`，
+    /// 改写了就扣不掉，同一块空间算两遍（临时目录里的浏览器配置，issue #45；全局坑 G-38）
+    static func inventoryKey(_ path: String) -> String {
+        let std = URL(fileURLWithPath: path).standardizedFileURL.path
+        return path.hasPrefix("/private/") && !std.hasPrefix("/private/") ? "/private" + std : std
     }
 
     /// 内存不够时系统拿硬盘顶着，这部分不属于任何文件夹，`du`、访达里都看不到。2026-12-10 它占了 26 GB，磁盘满有四分之一是它。
