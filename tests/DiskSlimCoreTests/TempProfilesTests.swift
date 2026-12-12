@@ -155,6 +155,18 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: keep.path))
     }
 
+    @Test func 清单外的临时目录扣掉已经列出的_不重复算() throws {
+        // 盘点里记的是 /private/var/folders；路径规范化会把存在的 /private/var/… 改成 /var/…，扣不掉就算了两遍（G-38）
+        let gb: Int64 = 1 << 30
+        let a = profile("cdp-dup001", days: 3, bytes: 51 << 20)
+        #expect(a.path.hasPrefix("/private/var/folders/"))
+        try InventoryLog.standard(home: t.url).record(Inventory(at: Date(), freeBytes: 0, sizes: ["/private/var/folders": 3 * gb]))
+        let report = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: healthyRunner(), memory: { nil }).run(now: now)
+        let listed = try #require(report.findings.first { $0.kind == .tempProfile })
+        let bulk = try #require(report.findings.first { $0.kind == .bulk && $0.paths == ["/private/var/folders"] })
+        #expect(bulk.bytes == 3 * gb - listed.bytes)
+    }
+
     @Test func 扫描之后浏览器又用上了_这次不删() {
         let a = profile("cdp-again1", days: 3, bytes: 51 << 20)
         let run = healthyRunner()
