@@ -48,7 +48,8 @@ import Testing
         let f = try #require(found.first)
         #expect(found.count == 1)
         #expect(f.paths == [shared.path])
-        #expect(f.title == "postpane · 共用编译中间产物")
+        #expect(f.title == "postpane（共用）")
+        #expect(friendlyName(f) == "编译文件 · postpane（共用）")
         #expect(f.bytes > 0)
         #expect(f.kind == .projectBuild)
         #expect(!f.suggested && f.cleanup == Cleanup.none)
@@ -135,6 +136,11 @@ import Testing
         // worktree 那条规则也一样
         let wt = root.appendingPathComponent("build/.claude/worktrees/a/target").path
         #expect(g.refusal(for: finding(wt)) != nil)
+        // 大小写换个写法也是同一个地方（macOS 默认不分大小写）
+        for p in [".cargo/BUILD/target", ".Cargo/Build/postpane", ".CARGO/build"] {
+            #expect(g.refusal(for: finding(home.appendingPathComponent(p).path)) != nil, "\(p)")
+            #expect(BuildScanner.underShared(home.appendingPathComponent(p).path, home: home), "\(p)")
+        }
     }
 
     @Test func 分组名写明是共用的_不说正在用() throws {
@@ -147,8 +153,8 @@ import Testing
         let gb: Int64 = 1_073_741_824
         let old = UsageSample(at: daysAgo(1), totalBytes: 460 * gb, freeBytes: 50 * gb, parts: ["x": gb], version: 2)
         let new = UsageSample(at: now, totalBytes: 460 * gb, freeBytes: 50 * gb,
-                              parts: ["x": gb, "postpane · 共用编译中间产物": 12 * gb], version: Usage.version)
+                              parts: ["x": gb, "postpane（共用） · 编译产物": 12 * gb], version: Usage.version)
         #expect(Usage.version == 3)
-        #expect(!Usage.changes(from: old, to: new).contains { $0.name.contains("共用编译中间产物") })
+        #expect(!Usage.changes(from: old, to: new).contains { $0.name.contains("共用") })
     }
 }

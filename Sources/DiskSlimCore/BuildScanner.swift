@@ -82,7 +82,7 @@ public struct BuildScanner {
             let bytes = sizeOf(dir)
             if bytes < minBytes { return nil }
             let built = WorktreeScanner.lastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
-            return Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent) · 共用编译中间产物",
+            return Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent)（共用）",
                            detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全",
                            paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)
         }
@@ -142,9 +142,10 @@ public struct BuildScanner {
         return list.filter { !Self.underShared($0.1.path, home: home) }
     }
 
-    /// 路径在 `~/.cargo/build` 里面（含它本身）
+    /// 路径在 `~/.cargo/build` 里面（含它本身）。不分大小写比：macOS 默认不分大小写，`~/.cargo/BUILD` 就是同一个目录（审查 #42 第 5 轮 P1）
     static func underShared(_ path: String, home: URL) -> Bool {
-        let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents, r = sharedRoot(home).standardizedFileURL.pathComponents
+        let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents.map { $0.lowercased() }
+        let r = sharedRoot(home).standardizedFileURL.pathComponents.map { $0.lowercased() }
         return p.count >= r.count && Array(p.prefix(r.count)) == r
     }
 
