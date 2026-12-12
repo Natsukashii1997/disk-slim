@@ -65,25 +65,64 @@ public struct BuildScanner {
     /// cargo 写的 `CACHEDIR.TAG` 第一行
     static let cacheDirSignature = "Signature: 8a477f597d28d172789f06886806bc55"
 
-    /// 共用目录像不像编译产物：`CACHEDIR.TAG` 是普通文件（不是目录、不是链接）、开头是 cargo 写的签名；
-    /// 往下两层里没有 `.git`、`Cargo.toml`（有就可能是有人放进去的代码，不删）。审查 #42 P1
+    /// 共用目录像不像编译产物（审查 #42 两轮 P1）。反过来认：只许出现 cargo 自己会建的东西，多出任何别的都不认、不删。
+    /// - `CACHEDIR.TAG` 是普通文件（不跟随链接打开），前 4 KB 以 cargo 的签名开头；
+    /// - 顶层只许有 `CACHEDIR.TAG`、`.rustc_info.json`、`tmp`、`doc`、`package`、`debug`、`release`、平台目录（如 `aarch64-apple-darwin`）；
+    ///   名字不分大小写比（macOS 默认不分大小写）；目录必须是真目录，不是链接；
+    /// - `debug`、`release` 和平台目录下的配置目录里要有 cargo 的记号（`.fingerprint` 或锁文件），不许有 `.git`、`Cargo.toml`。
     static func sharedLooksLikeBuild(_ dir: URL) -> Bool {
-        let tag = dir.appendingPathComponent("CACHEDIR.TAG")
-        var st = stat()
-        guard lstat(tag.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size < 4096,
-              let text = try? String(contentsOf: tag, encoding: .utf8), text.hasPrefix(cacheDirSignature) else { return false }
+        guard tagIsCargo(dir.appendingPathComponent("CACHEDIR.TAG")) else { return false }
         let fm = FileManager.default
-        let forbidden: Set<String> = [".git", "Cargo.toml"]
         guard let top = try? fm.contentsOfDirectory(atPath: dir.path) else { return false }
-        if top.contains(where: forbidden.contains) { return false }
         for name in top {
-            let sub = dir.appendingPathComponent(name)
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: sub.path, isDirectory: &isDir), isDir.boolValue else { continue }
-            guard let inner = try? fm.contentsOfDirectory(atPath: sub.path) else { return false }
-            if inner.contains(where: forbidden.contains) { return false }
+            let lower = name.lowercased(), sub = dir.appendingPathComponent(name)
+            if lower == "cachedir.tag" { continue }
+            if lower == ".rustc_info.json" { if fileType(sub) == S_IFREG { continue } else { return false } }
+            guard fileType(sub) == S_IFDIR else { return false }
+            if ["tmp", "doc", "package"].contains(lower) { continue }
+            if ["debug", "release"].contains(lower) { if isProfile(sub) { continue } else { return false } }
+            guard isTriple(lower), let inner = try? fm.contentsOfDirectory(atPath: sub.path) else { return false }
+            for child in inner {
+                let c = sub.appendingPathComponent(child)
+                if child.lowercased() == "cachedir.tag" { continue }
+                guard fileType(c) == S_IFDIR, isProfile(c) else { return false }
+            }
         }
         return true
+    }
+
+    /// 打开时不跟随链接，只读前 4 KB
+    static func tagIsCargo(_ tag: URL) -> Bool {
+        let fd = open(tag.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = read(fd, &buf, buf.count)
+        guard n > 0 else { return false }
+        return String(decoding: buf[0..<n], as: UTF8.self).hasPrefix(cacheDirSignature)
+    }
+
+    /// 不跟随链接的文件类型；读不到返回 0
+    static func fileType(_ u: URL) -> mode_t {
+        var st = stat()
+        return lstat(u.path, &st) == 0 ? st.st_mode & S_IFMT : 0
+    }
+
+    /// cargo 的配置目录：有 `.fingerprint` 或锁文件，没有 `.git`、`Cargo.toml`
+    static func isProfile(_ dir: URL) -> Bool {
+        guard let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.map({ $0.lowercased() }) else { return false }
+        if names.contains(".git") || names.contains("cargo.toml") { return false }
+        return names.contains(".fingerprint") || names.contains { $0.hasPrefix(".cargo") && $0.hasSuffix("lock") }
+    }
+
+    /// 平台目录的名字：`aarch64-apple-darwin`、`x86_64-unknown-linux-gnu` 这种三到四段
+    static func isTriple(_ name: String) -> Bool {
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        return (3...4).contains(parts.count) && parts.allSatisfy { p in
+            !p.isEmpty && p.unicodeScalars.allSatisfy { ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || $0 == "_" || $0 == "." }
+        }
     }
 
     /// 有没有会写共用目录的编译程序在跑
@@ -244,6 +283,8 @@ public struct BuildScanner {
             return p.count > r.count && Array(p.prefix(r.count)) == r ? Array(p.dropFirst(r.count)) : nil
         }
         let names = Set(tools.map(\.dir))
+        // 共用目录先认：沙盒里主目录和工作根可以是同一个，先走工作根的规矩会把它挡掉（审查 #42 第 2 轮 P2）
+        if let c = rest(sharedRoot(home)) { return c.count == 1 && safeName(c[0]) }
         if let c = rest(workRoot) {
             if c.count == 2 { return names.contains(c[1]) && !c[0].hasPrefix(".") }
             return c.count == 5 && c[1] == ".claude" && c[2] == "worktrees" && c[4] == ".build" && !c[0].hasPrefix(".") && !c[3].hasPrefix(".")
@@ -251,7 +292,6 @@ public struct BuildScanner {
         if let c = rest(sandbox(home)), (2...3).contains(c.count), let last = c.last {
             return names.contains(last) && c.dropLast().allSatisfy { !$0.hasPrefix(".") && !names.contains($0) }
         }
-        if let c = rest(sharedRoot(home)) { return c.count == 1 && safeName(c[0]) }
         return false
     }
 }

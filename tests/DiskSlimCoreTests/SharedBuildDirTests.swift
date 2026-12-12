@@ -210,28 +210,104 @@ import Testing
         #expect(!BuildScanner.isShared(URL(fileURLWithPath: path), home: home))
     }
 
+    /// 这把锁现在有没有被拿着（同一进程里另开一个描述符去抢，抢不到就是被拿着）
+    static func held(_ path: String) -> Bool {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 { return true }
+        flock(fd, LOCK_UN)
+        return false
+    }
+
+    func cleaner(_ run: FakeRunner) -> Cleaner {
+        Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: run,
+                trasher: FakeTrasher(dir: t.url.appendingPathComponent("Trash")), log: .standard(home: home))
+    }
+
     @Test func 拿到锁以后发现开始编译了_这次不删() {
         let dir = make()
-        final class Count { var n = 0 }
-        let c = Count()
+        let lock = dir.appendingPathComponent("debug/.cargo-build-lock").path
         let run = FakeRunner()
-        // 第一次（整批开头）没人编译，第二次（拿到锁以后）有 cargo 在跑
-        run.on(0, "/usr/bin/login\n/Users/x/.cargo/bin/cargo build\n") { a, _ in
-            guard a.first == "ps" else { return false }
-            c.n += 1
-            return c.n >= 2
-        }
+        // 清理器拿着锁的时候看进程表，才看得到正在编译：第二次查进程挪到拿锁之前，这条就会变红（审查第 2 轮 P3）
+        run.on(0, "/usr/bin/login\n/Users/x/.cargo/bin/cargo build\n") { a, _ in a.first == "ps" && Self.held(lock) }
         run.on(0, "/usr/bin/login\n") { a, _ in a.first == "ps" }
         run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
-        let cleaner = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: run,
-                              trasher: FakeTrasher(dir: t.url.appendingPathComponent("Trash")), log: .standard(home: home))
-        let batch = cleaner.clean([finding(dir.path)])
-        #expect(batch.items.first?.outcome == .skipped)
+        #expect(cleaner(run).clean([finding(dir.path)]).items.first?.outcome == .skipped)
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("debug/deps/libfoo.rlib").path))
-        // 一直没人编译：照删
-        let quietCleaner = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: quiet(),
-                                   trasher: FakeTrasher(dir: t.url.appendingPathComponent("Trash")), log: .standard(home: home))
-        #expect(quietCleaner.clean([finding(dir.path)]).items.first?.outcome == .done)
+        #expect(cleaner(quiet()).clean([finding(dir.path)]).items.first?.outcome == .done)
         #expect(!FileManager.default.fileExists(atPath: dir.path))
+    }
+
+    // MARK: - 第 2 轮审查（Codex，受审 879988f）
+
+    @Test func 真实的共用目录结构照认() {
+        let dir = make()
+        t.file(".cargo/build/postpane/.rustc_info.json")
+        t.dir(".cargo/build/postpane/tmp")
+        t.dir(".cargo/build/postpane/debug/.fingerprint")
+        t.file(".cargo/build/postpane/debug/agent-hud-engine", bytes: 100)
+        t.file(".cargo/build/postpane/debug/postpane-build.txt")
+        writeTag(".cargo/build/postpane/aarch64-apple-darwin/CACHEDIR.TAG")
+        t.file(".cargo/build/postpane/aarch64-apple-darwin/release/.cargo-build-lock")
+        t.dir(".cargo/build/postpane/release/.fingerprint")
+        #expect(BuildScanner.sharedLooksLikeBuild(dir))
+        #expect(SafetyGuard(home: home, workRoot: work).refusal(for: finding(dir.path)) == nil)
+    }
+
+    @Test func 多出不认识的东西_大小写换写法_藏在配置目录里_都不认() {
+        let g = SafetyGuard(home: home, workRoot: work)
+        let extra = make("extra")
+        t.dir(".cargo/build/extra/Experiment/src")
+        let upper = make("upper")
+        t.file(".cargo/build/upper/debug/CARGO.TOML")
+        let git = make("git")
+        t.dir(".cargo/build/git/debug/.GIT")
+        let file = make("file")
+        t.file(".cargo/build/file/notes.txt")
+        let triple = make("triple")
+        writeTag(".cargo/build/triple/aarch64-apple-darwin/CACHEDIR.TAG")
+        t.dir(".cargo/build/triple/aarch64-apple-darwin/myproj/src")
+        for dir in [extra, upper, git, file, triple] {
+            #expect(!BuildScanner.sharedLooksLikeBuild(dir), "\(dir.lastPathComponent)")
+            #expect(g.refusal(for: finding(dir.path)) != nil, "\(dir.lastPathComponent)")
+        }
+    }
+
+    @Test func 顶层目录是链接_不跟着走() throws {
+        let dir = make("linked", tag: true)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("debug"))
+        t.file("outside/debug/.cargo-build-lock")
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("debug"), withDestinationURL: t.url.appendingPathComponent("outside/debug"))
+        #expect(!BuildScanner.sharedLooksLikeBuild(dir))
+    }
+
+    @Test func Swift的build目录_有读不了的子目录也不算在编译() {
+        t.file("work/app/Package.swift")
+        let build = t.dir("work/app/.build")
+        t.file("work/app/.build/checkouts/dep/x")
+        let sub = t.url.appendingPathComponent("work/app/.build/checkouts").path
+        #expect(chmod(sub, 0o000) == 0)
+        defer { _ = chmod(sub, 0o755) }
+        #expect(!WorktreeScanner.cargoBusy(build))
+    }
+
+    @Test func 主目录和工作根是同一个_扫描和安全门一致() {
+        let dir = make()
+        let g = SafetyGuard(home: home, workRoot: home)
+        #expect(g.refusal(for: finding(dir.path)) == nil)
+        let listed = BuildScanner(home: home, workRoot: home, now: now, runner: quiet(), minBytes: 0).scan().filter { $0.paths == [dir.path] }
+        #expect(listed.first?.suggested == true)
+    }
+
+    @Test func cargo的包缓存锁被占着_这次不删() {
+        let dir = make()
+        t.file(".cargo/.package-cache")
+        let fd = open(home.appendingPathComponent(".cargo/.package-cache").path, O_RDONLY)
+        #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        #expect(cleaner(quiet()).clean([finding(dir.path)]).items.first?.outcome == .skipped)
+        #expect(FileManager.default.fileExists(atPath: dir.path))
+        flock(fd, LOCK_UN); close(fd)
+        #expect(cleaner(quiet()).clean([finding(dir.path)]).items.first?.outcome == .done)
     }
 }

@@ -275,19 +275,27 @@ public struct Cleaner {
                     inUse += 1
                     continue
                 }
+                // 共用编译目录（issue #42）：哪个工作目录开始编译都会写进来。先量大小（慢），再拿锁、看进程表、马上挪走，
+                // 最后一次检查到挪走之间不做别的（审查 #42 第 2 轮 P1）
+                let shared = BuildScanner.isShared(u, home: safety.home)
+                let early = shared ? meter.measure(u) : nil
                 // 拿住 cargo 的锁再挪走：这期间开始的编译会等一下，不会往里写；拿不到就是正在编译
-                guard let locks = WorktreeScanner.holdCargoLocks(u) else {
+                guard var locks = WorktreeScanner.holdCargoLocks(u) else {
                     return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
                 }
-                // 共用编译目录（issue #42）：哪个工作目录开始编译都会写进来，拿到锁以后再看一眼进程表，把窗口收到最小
-                if BuildScanner.isShared(u, home: safety.home) {
+                if shared {
+                    guard let cache = WorktreeScanner.holdPackageCache(home: safety.home) else {
+                        WorktreeScanner.release(locks)
+                        return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
+                    }
+                    locks += cache
                     let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
                     if ps.status != 0 || ps.output.isEmpty || BuildScanner.anyCompilerRunning(ps.output) {
                         WorktreeScanner.release(locks)
                         return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
                     }
                 }
-                let measurement = meter.measure(u)
+                let measurement = early ?? meter.measure(u)
                 // 只用 rename(2)：同卷瞬间完成；跨卷（EXDEV）或暂存目录不可用时不复制，改为持锁原地删
                 let staged = staging.appendingPathComponent(UUID().uuidString)
                 let moved = stagingUsable
