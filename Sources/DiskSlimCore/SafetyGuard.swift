@@ -24,6 +24,8 @@ public struct SafetyGuard {
     /// 允许清就返回 nil，不允许就返回原因。
     public func refusal(for f: Finding) -> String? {
         if f.risk == .readOnly { return "只展示的项，工具不会删" }
+        // 多个工作目录共用的编译中间产物只看不删：这块地方不管哪种清理方式、哪条规则都不放行（issue #42、#44）
+        if f.paths.contains(where: { BuildScanner.underShared($0, home: home) }) { return "共用编译目录只看不删" }
         if f.paths.isEmpty { return "没有路径" }
         // 带 . 或 .. 的路径不规范化，直接拒绝：经过符号链接时字面规范化和文件系统的理解会不一样
         if f.paths.contains(where: { $0.split(separator: "/").contains { $0 == ".." || $0 == "." } }) {
@@ -51,8 +53,6 @@ public struct SafetyGuard {
             }
             return linked ? "路径中间有符号链接" : nil
         case .remove:
-            // 多个工作目录共用的编译中间产物只看不删；这块地方任何规则都不放行，不管工作根设在哪（issue #42、#44）
-            if f.paths.contains(where: { BuildScanner.underShared($0, home: home) }) { return "共用编译目录只看不删" }
             func isBuild(_ p: String) -> Bool {
                 BuildScanner.allows(p, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: p))
             }

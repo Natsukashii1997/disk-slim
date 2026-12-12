@@ -82,8 +82,7 @@ public struct UsageChange: Equatable {
 public enum Usage {
     /// 扫描认得的类别变多时加一：和旧版本写的记录比，只在一边有的位置不是涨了，是刚认出来。
     /// 2：issue #31 加了项目编译产物、应用缓存、旧安装包、归档、内存借走的硬盘
-    /// 3：issue #42 加了多个工作目录共用的编译中间产物（早就在，第一次列出那天不算一天涨了这么多）
-    public static let version = 3
+    public static let version = 2
 
     /// 没跟踪到的部分：已用空间的变化减去所有被跟踪位置的变化
     public static let untracked = "其他（没跟踪的地方）"
@@ -97,7 +96,8 @@ public enum Usage {
         if let dl = r.downloadsBytes { parts[downloads] = dl }
         if let trash = r.trashBytes { parts[Usage.trash] = trash }
         // 子任务记录已经算在「Codex 对话记录」里，不重复记。清单外的大目录不进每日记录：哪天单列、哪天并进上一级会变，拿来比会报出假涨跌。谁涨了看盘点（`InventoryRules.growth`）
-        for f in r.findings where f.area == .hidden && f.kind != .bulk && f.kind != .codexSubtasks {
+        // 共用编译中间产物（issue #42）也不进：它的涨幅由全盘盘点报，两边都记会同一份涨幅报两次（审查 #42 第 7 轮 P2）
+        for f in r.findings where f.area == .hidden && f.kind != .bulk && f.kind != .codexSubtasks && f.category != Category.sharedBuild {
             parts[partName(f), default: 0] += f.bytes
         }
         return UsageSample(at: r.scannedAt, totalBytes: disk.totalBytes, freeBytes: disk.availableBytes, parts: parts, version: version)

@@ -149,13 +149,25 @@ import Testing
         #expect(f.category == Category.sharedBuild && f.category == "共用编译中间产物")
     }
 
-    @Test func 第一次列出那天不算一天涨了这么多() {
-        let gb: Int64 = 1_073_741_824
-        let old = UsageSample(at: daysAgo(1), totalBytes: 460 * gb, freeBytes: 50 * gb, parts: ["x": gb], version: 2)
-        let new = UsageSample(at: now, totalBytes: 460 * gb, freeBytes: 50 * gb,
-                              parts: ["x": gb, "postpane（共用） · 编译产物": 12 * gb], version: Usage.version)
-        #expect(Usage.version == 3)
-        #expect(!Usage.changes(from: old, to: new).contains { $0.name.contains("共用") })
+    @Test func 不进每日记录_涨幅只由全盘盘点报一次() {
+        make()
+        let r = ScanReport(scannedAt: now, seconds: 0, disk: DiskStatus(totalBytes: 1 << 40, availableBytes: 1 << 35),
+                           findings: scan(), downloadsBytes: nil, trashBytes: nil, needsAccess: [])
+        let sample = Usage.sample(from: r)
+        #expect(sample != nil && sample?.parts.keys.contains { $0.contains("共用") } == false)
+        #expect(Usage.version == 2)
+    }
+
+    @Test func 安全门最前面就拒绝_任何清理方式都一样() {
+        make()
+        let g = SafetyGuard(home: home, workRoot: work)
+        for cleanup in [Cleanup.trash, .remove, .command(["npm", "cache", "clean", "--force"])] {
+            for cat in [Category.archive, Category.oldCopies, Category.idleProjectBuild] {
+                let f = Finding(area: .hidden, category: cat, title: "x", detail: "", paths: [shared.path], bytes: 1,
+                                risk: .confirm, suggested: true, cleanup: cleanup)
+                #expect(g.refusal(for: f) == "共用编译目录只看不删", "\(cat) \(cleanup)")
+            }
+        }
     }
 
     // MARK: - 第 6 轮审查（Codex，受审 d7b7a0e）
