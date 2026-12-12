@@ -392,14 +392,19 @@ import Testing
 
     @Test func 暂存目录里不像配置目录的_不放回临时目录() throws {
         // 第 3 轮审查 P1-1：被换成普通目录的，不能凭名字放回去
+        profile("cdp-other1", days: 5) // 临时目录得在，恢复才会动手；对照：这个本来就在原处
         let c = cleaner(FakeRunner())
         let stage = c.tempStaging(root)
+        let good = stage.appendingPathComponent(TempProfiles.stagedName("cdp-good02"))
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: profile("cdp-good02", days: 5), to: good)
         let plain = stage.appendingPathComponent(TempProfiles.stagedName("cdp-forgn1"))
         try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: plain.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
         c.clearStaging(now: Date())
         #expect(FileManager.default.fileExists(atPath: plain.appendingPathComponent("precious.txt").path))
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("cdp-forgn1").path))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("cdp-good02/Local State").path), "对照：像配置目录的放回了")
     }
 
     @Test func 删到一半断了的_下次接着删_不放回() throws {
