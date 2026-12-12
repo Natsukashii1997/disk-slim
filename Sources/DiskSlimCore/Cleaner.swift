@@ -279,6 +279,14 @@ public struct Cleaner {
                 guard let locks = WorktreeScanner.holdCargoLocks(u) else {
                     return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
                 }
+                // 共用编译目录（issue #42）：哪个工作目录开始编译都会写进来，拿到锁以后再看一眼进程表，把窗口收到最小
+                if BuildScanner.isShared(u, home: safety.home) {
+                    let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
+                    if ps.status != 0 || ps.output.isEmpty || BuildScanner.anyCompilerRunning(ps.output) {
+                        WorktreeScanner.release(locks)
+                        return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
+                    }
+                }
                 let measurement = meter.measure(u)
                 // 只用 rename(2)：同卷瞬间完成；跨卷（EXDEV）或暂存目录不可用时不复制，改为持锁原地删
                 let staged = staging.appendingPathComponent(UUID().uuidString)

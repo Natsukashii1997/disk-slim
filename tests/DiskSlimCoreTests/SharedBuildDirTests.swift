@@ -22,9 +22,17 @@ import Testing
         let base = ".cargo/build/\(name)"
         t.file("\(base)/debug/deps/libfoo.rlib", bytes: 100, modified: at)
         t.file("\(base)/debug/.cargo-build-lock", bytes: 0, modified: at)
-        if tag { t.file("\(base)/CACHEDIR.TAG", modified: at) }
+        if tag { writeTag("\(base)/CACHEDIR.TAG", at: at) }
         for d in ["\(base)/debug/deps", "\(base)/debug", base] { t.setModified(t.url.appendingPathComponent(d), at) }
         return t.url.appendingPathComponent(base)
+    }
+
+    /// cargo 写的标记文件：第一行是签名
+    func writeTag(_ path: String, at: Date = daysAgo(10), text: String = BuildScanner.cacheDirSignature + "\n# This file is a cache directory tag created by cargo.\n") {
+        let u = t.url.appendingPathComponent(path)
+        try! FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! Data(text.utf8).write(to: u)
+        t.setModified(u, at)
     }
 
     func scan(_ run: FakeRunner) -> [Finding] {
@@ -107,14 +115,14 @@ import Testing
 
     @Test func 隐藏名字和更深的子目录不列() {
         make(".hidden")
-        t.file(".cargo/build/postpane/debug/CACHEDIR.TAG", modified: daysAgo(10))
+        writeTag(".cargo/build/postpane/debug/CACHEDIR.TAG")
         make()
         #expect(scan(quiet()).map(\.paths) == [[shared.path]])
     }
 
     @Test func 中间有符号链接_不列也删不了() throws {
         let real = t.url.appendingPathComponent("elsewhere")
-        t.file("elsewhere/postpane/CACHEDIR.TAG", modified: daysAgo(10))
+        writeTag("elsewhere/postpane/CACHEDIR.TAG")
         t.file("elsewhere/postpane/debug/deps/x", bytes: 100, modified: daysAgo(10))
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".cargo"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".cargo/build"), withDestinationURL: real)
@@ -124,7 +132,7 @@ import Testing
 
     @Test func 安全门只放行这一层() {
         make()
-        t.file(".cargo/registry/cache/CACHEDIR.TAG")
+        writeTag(".cargo/registry/cache/CACHEDIR.TAG")
         let g = SafetyGuard(home: home, workRoot: work)
         #expect(g.refusal(for: finding(shared.path)) == nil)
         for p in [".cargo/build", ".cargo/registry", ".cargo/registry/cache", ".cargo/git", ".cargo/build/postpane/debug", ".cargo"] {
@@ -142,5 +150,88 @@ import Testing
         let s = Scan(home: home, workRoot: work, meta: FakeMetadata(), runner: run)
         #expect(s.recheck(finding(shared.path)) != nil)
         #expect(Scan(home: home, workRoot: work, meta: FakeMetadata(), runner: quiet()).recheck(finding(shared.path)) == nil)
+    }
+
+    // MARK: - 独立审查（Codex，受审 4ed3f83）提出的对抗用例
+
+    @Test func 标记文件是目录_是链接_内容不对_都不认() {
+        let g = SafetyGuard(home: home, workRoot: work)
+        let asDir = make("asdir", tag: false)
+        t.dir(".cargo/build/asdir/CACHEDIR.TAG", modified: daysAgo(10))
+        let link = make("aslink", tag: false)
+        writeTag("real-tag")
+        try! FileManager.default.createSymbolicLink(at: link.appendingPathComponent("CACHEDIR.TAG"),
+                                                    withDestinationURL: t.url.appendingPathComponent("real-tag"))
+        let wrong = make("wrong", tag: false)
+        writeTag(".cargo/build/wrong/CACHEDIR.TAG", text: "Signature: 0000\n")
+        for dir in [asDir, link, wrong] {
+            #expect(g.refusal(for: finding(dir.path)) != nil, "\(dir.lastPathComponent)")
+        }
+        #expect(scan(quiet()).allSatisfy { !$0.suggested })
+    }
+
+    @Test func 目录里有代码的不删() {
+        let a = make("withgit")
+        t.dir(".cargo/build/withgit/proj/.git", modified: daysAgo(10))
+        let b = make("withmanifest")
+        t.file(".cargo/build/withmanifest/Cargo.toml", modified: daysAgo(10))
+        let g = SafetyGuard(home: home, workRoot: work)
+        for dir in [a, b] { #expect(g.refusal(for: finding(dir.path)) != nil, "\(dir.lastPathComponent)") }
+        #expect(scan(quiet()).allSatisfy { !$0.suggested })
+    }
+
+    @Test func 锁文件打不开_或者列不出来_都当在编译() throws {
+        let dir = make()
+        let lock = dir.appendingPathComponent("debug/.cargo-build-lock").path
+        #expect(chmod(lock, 0o000) == 0)
+        #expect(WorktreeScanner.cargoBusy(dir))
+        #expect(chmod(lock, 0o600) == 0)
+        #expect(!WorktreeScanner.cargoBusy(dir))
+        let debug = dir.appendingPathComponent("debug").path
+        #expect(chmod(debug, 0o000) == 0)
+        defer { _ = chmod(debug, 0o755) }
+        #expect(WorktreeScanner.cargoBusy(dir))
+    }
+
+    @Test func 名字带换行等字符的不列也删不了() {
+        let odd = make("shared\ncache")
+        make()
+        #expect(scan(quiet()).map(\.paths) == [[shared.path]])
+        #expect(SafetyGuard(home: home, workRoot: work).refusal(for: finding(odd.path)) != nil)
+    }
+
+    @Test func 别处长得像的不算共用目录() {
+        // 工作根换成 nested/.cargo 时，nested/.cargo/build/target 长得像共用目录，但不在主目录下，要按项目编译产物的规矩（旁边没有 Cargo.toml，不认）
+        let nested = t.url.appendingPathComponent("nested/.cargo")
+        writeTag("nested/.cargo/build/target/CACHEDIR.TAG")
+        t.file("nested/.cargo/build/target/debug/x", bytes: 100, modified: daysAgo(10))
+        let path = nested.appendingPathComponent("build/target").path
+        #expect(SafetyGuard(home: home, workRoot: nested).refusal(for: finding(path)) != nil)
+        #expect(!BuildScanner.isShared(URL(fileURLWithPath: path), home: home))
+    }
+
+    @Test func 拿到锁以后发现开始编译了_这次不删() {
+        let dir = make()
+        final class Count { var n = 0 }
+        let c = Count()
+        let run = FakeRunner()
+        // 第一次（整批开头）没人编译，第二次（拿到锁以后）有 cargo 在跑
+        run.on(0, "/usr/bin/login\n/Users/x/.cargo/bin/cargo build\n") { a, _ in
+            guard a.first == "ps" else { return false }
+            c.n += 1
+            return c.n >= 2
+        }
+        run.on(0, "/usr/bin/login\n") { a, _ in a.first == "ps" }
+        run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        let cleaner = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: run,
+                              trasher: FakeTrasher(dir: t.url.appendingPathComponent("Trash")), log: .standard(home: home))
+        let batch = cleaner.clean([finding(dir.path)])
+        #expect(batch.items.first?.outcome == .skipped)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("debug/deps/libfoo.rlib").path))
+        // 一直没人编译：照删
+        let quietCleaner = Cleaner(safety: SafetyGuard(home: home, workRoot: work), runner: quiet(),
+                                   trasher: FakeTrasher(dir: t.url.appendingPathComponent("Trash")), log: .standard(home: home))
+        #expect(quietCleaner.clean([finding(dir.path)]).items.first?.outcome == .done)
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
     }
 }

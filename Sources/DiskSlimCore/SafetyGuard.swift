@@ -52,7 +52,7 @@ public struct SafetyGuard {
             return linked ? "路径中间有符号链接" : nil
         case .remove:
             func isBuild(_ p: String) -> Bool {
-                BuildScanner.allows(p, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: p))
+                BuildScanner.allows(p, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: p), home: home)
             }
             if !f.paths.allSatisfy({ isWorktreeTarget($0) || isBuild($0) || isPlacePath($0, .remove) }) {
                 return "不在允许直接删除的位置"

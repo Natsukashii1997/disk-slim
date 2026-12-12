@@ -49,10 +49,46 @@ public struct BuildScanner {
     /// 共用编译中间产物放在这里，一个名字一个目录（issue #42）
     static func sharedRoot(_ home: URL) -> URL { home.appendingPathComponent(".cargo/build") }
 
-    /// 看形状认共用目录：`…/.cargo/build/<名字>`。位置是不是在这个用户的主目录下由 `allows` 管
-    static func isShared(_ dir: URL) -> Bool {
-        let c = dir.standardizedFileURL.pathComponents
-        return c.count >= 3 && c[c.count - 2] == "build" && c[c.count - 3] == ".cargo" && !c[c.count - 1].hasPrefix(".")
+    /// 共用目录：正好是这个用户 `~/.cargo/build` 下一层，名字只含字母、数字和 `.` `_` `-`、不以 `.` 开头。
+    /// 绑死主目录，不按形状认：别处的 `…/.cargo/build/x` 不算（审查 #42 P2）
+    static func isShared(_ dir: URL, home: URL) -> Bool {
+        let d = dir.standardizedFileURL
+        return d.deletingLastPathComponent().path == sharedRoot(home).standardizedFileURL.path && safeName(d.lastPathComponent)
+    }
+
+    /// 名字里不能有换行等字符：`lsof` 会转义它们，比对打开的文件时就认不出来了（审查 #42 P2）
+    static func safeName(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".")
+            && name.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) && $0.isASCII || "._-".unicodeScalars.contains($0) }
+    }
+
+    /// cargo 写的 `CACHEDIR.TAG` 第一行
+    static let cacheDirSignature = "Signature: 8a477f597d28d172789f06886806bc55"
+
+    /// 共用目录像不像编译产物：`CACHEDIR.TAG` 是普通文件（不是目录、不是链接）、开头是 cargo 写的签名；
+    /// 往下两层里没有 `.git`、`Cargo.toml`（有就可能是有人放进去的代码，不删）。审查 #42 P1
+    static func sharedLooksLikeBuild(_ dir: URL) -> Bool {
+        let tag = dir.appendingPathComponent("CACHEDIR.TAG")
+        var st = stat()
+        guard lstat(tag.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size < 4096,
+              let text = try? String(contentsOf: tag, encoding: .utf8), text.hasPrefix(cacheDirSignature) else { return false }
+        let fm = FileManager.default
+        let forbidden: Set<String> = [".git", "Cargo.toml"]
+        guard let top = try? fm.contentsOfDirectory(atPath: dir.path) else { return false }
+        if top.contains(where: forbidden.contains) { return false }
+        for name in top {
+            let sub = dir.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: sub.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard let inner = try? fm.contentsOfDirectory(atPath: sub.path) else { return false }
+            if inner.contains(where: forbidden.contains) { return false }
+        }
+        return true
+    }
+
+    /// 有没有会写共用目录的编译程序在跑
+    static func anyCompilerRunning(_ processes: String) -> Bool {
+        processes.split(separator: "\n").contains { line in sharedCompilers.contains { WorktreeScanner.runs(line, $0) } }
     }
 
     /// 用共用目录的编译程序。命令行里没有这个目录的路径，只能看有没有它们在跑
@@ -66,12 +102,12 @@ public struct BuildScanner {
         return candidates.compactMap { label, dir in
             let bytes = sizeOf(dir)
             if bytes < minBytes { return nil }
-            var reasons = Self.blockers(dir, runner: runner, openPaths: open, processes: processes.output, now: now)
+            var reasons = Self.blockers(dir, home: home, runner: runner, openPaths: open, processes: processes.output, now: now)
             // 进程表读不到就不知道有没有在编译：当作在用（L-19）
             if processes.status != 0 || processes.output.isEmpty { reasons.append("查不到有没有在编译") }
             let last = WorktreeScanner.lastBuilt(dir)
             let built = last.map(BeijingTime.monthDay) ?? "日期不明"
-            let shared = Self.isShared(dir)
+            let shared = Self.isShared(dir, home: home)
             if !reasons.isEmpty {
                 return Finding(area: .hidden, category: Category.blockedProjectBuild, title: label, detail: reasons.joined(separator: "；"),
                                paths: [dir.path], bytes: bytes, risk: .safe, suggested: false, cleanup: .none)
@@ -113,7 +149,8 @@ public struct BuildScanner {
         // 共用中间产物：只看这一层，隐藏的名字不看（`subdirs` 已跳过）
         let shared = Self.sharedRoot(home)
         // 路径从主目录拼出来：列目录给的写法可能被系统改过（临时目录 /var → /private/var），安全门和复核按主目录认
-        for dir in Self.subdirs(shared).map({ shared.appendingPathComponent($0.lastPathComponent) }) where !hasSymlink(dir.path, under: home) {
+        for dir in Self.subdirs(shared).map({ shared.appendingPathComponent($0.lastPathComponent) })
+        where Self.safeName(dir.lastPathComponent) && !hasSymlink(dir.path, under: home) {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
             list.append(("\(dir.lastPathComponent) · 共用编译中间产物", dir))
@@ -127,12 +164,12 @@ public struct BuildScanner {
     }
 
     /// 不能删的原因，空表示能删。扫描时和执行前复核都用
-    static func blockers(_ dir: URL, runner: CommandRunner, openPaths: [String]?, processes: String, now: Date) -> [String] {
-        if isShared(dir) { return sharedBlockers(dir, openPaths: openPaths, processes: processes, now: now) }
+    static func blockers(_ dir: URL, home: URL, runner: CommandRunner, openPaths: [String]?, processes: String, now: Date) -> [String] {
+        if isShared(dir, home: home) { return sharedBlockers(dir, openPaths: openPaths, processes: processes, now: now) }
         guard let tool = tools.first(where: { $0.dir == dir.lastPathComponent }) else { return ["不认识的目录"] }
         let base = dir.deletingLastPathComponent()
         var reasons: [String] = []
-        if !looksLikeBuild(dir) { reasons.append("看不出是编译产物") }
+        if !looksLikeBuild(dir, home: home) { reasons.append("看不出是编译产物") }
         // 0：被忽略；128：不在 git 仓库里（随手建的试验目录），但仓库坏了也是 128，上面哪一层有 `.git` 就算查不了。
         // 其余（1：没被忽略；124、127：查不了）都不删
         let ignored = runner.run(["git", "--no-optional-locks", "-C", base.path, "check-ignore", "-q", tool.dir + "/"], cwd: nil).status
@@ -157,10 +194,9 @@ public struct BuildScanner {
     /// 只要有 cargo / rustc 在跑就当在编译；测试程序就在里面运行，打开着也算在用
     static func sharedBlockers(_ dir: URL, openPaths: [String]?, processes: String, now: Date) -> [String] {
         var reasons: [String] = []
-        if !looksLikeBuild(dir) { reasons.append("看不出是编译产物") }
+        if !sharedLooksLikeBuild(dir) { reasons.append("看不出是编译产物") }
         guard let open = openPaths else { return reasons + [WorktreeScanner.unknownUse] }
-        let compiling = processes.split(separator: "\n").contains { line in sharedCompilers.contains { WorktreeScanner.runs(line, $0) } }
-        if WorktreeScanner.cargoBusy(dir) || compiling { reasons.append("正在编译") }
+        if WorktreeScanner.cargoBusy(dir) || anyCompilerRunning(processes) { reasons.append("正在编译") }
         let prefixes = [dir.path, dir.resolvingSymlinksInPath().path]
         if open.contains(where: { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }) { reasons.append("有程序从里面运行") }
         if WorktreeScanner.recentlyBuilt(dir, now: now) { reasons.append(WorktreeScanner.recentlyBuiltReason) }
@@ -186,9 +222,9 @@ public struct BuildScanner {
     }
 
     /// 旁边有清单文件，里面有编译工具写的 `CACHEDIR.TAG`（cargo 和 SwiftPM 都写）
-    static func looksLikeBuild(_ dir: URL) -> Bool {
-        // 共用目录旁边没有清单文件，只认编译工具写的标记
-        if isShared(dir) { return FileManager.default.fileExists(atPath: dir.appendingPathComponent("CACHEDIR.TAG").path) }
+    static func looksLikeBuild(_ dir: URL, home: URL) -> Bool {
+        // 共用目录旁边没有清单文件，另一套认法
+        if isShared(dir, home: home) { return sharedLooksLikeBuild(dir) }
         guard let tool = tools.first(where: { $0.dir == dir.lastPathComponent }) else { return false }
         return [dir.deletingLastPathComponent().appendingPathComponent(tool.manifest), dir.appendingPathComponent("CACHEDIR.TAG")]
             .allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
@@ -215,7 +251,7 @@ public struct BuildScanner {
         if let c = rest(sandbox(home)), (2...3).contains(c.count), let last = c.last {
             return names.contains(last) && c.dropLast().allSatisfy { !$0.hasPrefix(".") && !names.contains($0) }
         }
-        if let c = rest(sharedRoot(home)) { return c.count == 1 && !c[0].hasPrefix(".") }
+        if let c = rest(sharedRoot(home)) { return c.count == 1 && safeName(c[0]) }
         return false
     }
 }

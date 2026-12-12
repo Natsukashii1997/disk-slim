@@ -167,12 +167,14 @@ public struct WorktreeScanner {
     /// cargo 编译时会用 flock 占住 `target/<profile>/.cargo*lock`：试着非阻塞地拿一下，拿不到就是正在编译。只读打开，不创建
     public static func cargoBusy(_ target: URL) -> Bool { holdCargoLocks(target).map { release($0); return false } ?? true }
 
-    /// 拿住所有 cargo 锁并返回文件描述符；有一个拿不到就全部放掉、返回 nil（删除时持有，cargo 这时会等，不会写进来）
+    /// 拿住所有 cargo 锁并返回文件描述符；有一个拿不到就全部放掉、返回 nil（删除时持有，cargo 这时会等，不会写进来）。
+    /// 列不出锁文件、列出来的锁打不开，也当拿不到：查不到就当在用（L-19，审查 #42 P1）
     public static func holdCargoLocks(_ target: URL) -> [Int32]? {
+        guard let files = cargoLockFiles(target) else { return nil }
         var fds: [Int32] = []
-        for lock in cargoLockFiles(target) {
+        for lock in files {
             let fd = open(lock.path, O_RDONLY)
-            if fd < 0 { continue }
+            if fd < 0 { release(fds); return nil }
             if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); release(fds); return nil }
             fds.append(fd)
         }
@@ -181,18 +183,29 @@ public struct WorktreeScanner {
 
     public static func release(_ fds: [Int32]) { for fd in fds { flock(fd, LOCK_UN); close(fd) } }
 
-    /// `target/*/.cargo*lock` 和 `target/*/*/.cargo*lock`（带三元组的目录）
-    static func cargoLockFiles(_ target: URL) -> [URL] {
+    /// `target/*/.cargo*lock` 和 `target/*/*/.cargo*lock`（带三元组的目录）。有一层列不出来返回 nil：不知道有没有锁
+    static func cargoLockFiles(_ target: URL) -> [URL]? {
         let fm = FileManager.default
+        var failed = false
+        func entries(_ dir: URL) -> [URL] {
+            guard let list = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+                failed = true
+                return []
+            }
+            return list
+        }
         func locks(in dir: URL) -> [URL] {
-            ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
-                .filter { $0.hasPrefix(".cargo") && $0.hasSuffix("lock") }.map { dir.appendingPathComponent($0) }
+            entries(dir).filter { $0.lastPathComponent.hasPrefix(".cargo") && $0.lastPathComponent.hasSuffix("lock") }
+                .map { dir.appendingPathComponent($0.lastPathComponent) }
         }
         func subdirs(_ dir: URL) -> [URL] {
-            ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? [])
-                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map { $0.isDirectory == true && $0.isSymbolicLink != true } ?? false }
+            entries(dir).filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map { $0.isDirectory == true && $0.isSymbolicLink != true } ?? false }
+                .map { dir.appendingPathComponent($0.lastPathComponent) }
         }
-        return subdirs(target).flatMap { d in locks(in: d) + subdirs(d).flatMap(locks) }
+        // 目录本身不在了：没有锁，算拿得到（删除前另有「已经不在了」的判断）
+        guard FileManager.default.fileExists(atPath: target.path) else { return [] }
+        let found = subdirs(target).flatMap { d in locks(in: d) + subdirs(d).flatMap(locks) }
+        return failed ? nil : found
     }
 
     /// 已落地的说明；没落地返回 nil。PR 合并（按分支名 + 提交认）或当前提交已在远端主分支里（认得出 squash 合并后检出的 main）
