@@ -272,7 +272,7 @@ import Testing
         var chunk = Data(count: 32 << 20)
         for _ in 0..<8 {
             chunk.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, $0.count) }
-            h.write(chunk)
+            try h.write(contentsOf: chunk)
         }
         try h.synchronize()
         try h.close()
