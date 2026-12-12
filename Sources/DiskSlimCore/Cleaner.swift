@@ -365,7 +365,7 @@ public struct Cleaner {
         let home = safety.home.path
         guard stage.path.hasPrefix(home + "/") else { return nil }
         let parts = stage.path.dropFirst(home.count + 1).split(separator: "/").map(String.init)
-        var fd = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        var fd = open(home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         for part in parts {
             var next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -398,25 +398,22 @@ public struct Cleaner {
         return fd
     }
 
-    /// 上次清理断在暂存目录里的（被强退、断电）：拿到锁就说明没有别的清理还在处理它们。
+    /// 上次清理断在暂存目录里的（被强退、断电）：拿到锁就说明没有别的清理还在处理它们。这里从不删东西：
     /// 还在核对的、还是配置目录样子的放回原处（原处已经有同名的就留着，下次再试）；不像配置目录的留着不动；
-    /// 已经开始删的接着删完（可能已经删了一半，不当成完整配置放回）；接着删也删不完的改成「没删完」，以后不再自动删。
-    /// 返回放回、删完、没删完各几个；没动手（暂存目录用不了、别的清理拿着锁）是 nil
+    /// 已经开始删的（可能删了一半）不放回、也不接着删，改名为「没删完」留给人看；改名失败就原样留着，下次也只会再试着改名。
+    /// 返回放回、留下各几个；没动手（暂存目录用不了、别的清理拿着锁）是 nil
     @discardableResult
-    func recoverTempProfiles() -> (restored: Int, finished: Int, unfinished: Int)? {
+    func recoverTempProfiles() -> (restored: Int, parked: Int)? {
         guard let root = safety.tempRoot, let dirs = openTempDirs(root, create: false) else { return nil }
         defer { close(dirs.root); close(dirs.stage) }
         guard let lock = lockTempStage(dirs.stage) else { return nil }
         defer { close(lock) }
-        var counts = (restored: 0, finished: 0, unfinished: 0)
+        var counts = (restored: 0, parked: 0)
         for name in TempProfiles.names(in: dirs.stage) {
             guard let entry = TempProfiles.stagedEntry(name), TempProfiles.identity(at: dirs.stage, name) != nil else { continue }
             if entry.deleting {
-                if TempProfiles.removeLeftover(at: dirs.stage, name, hook: beforeRemovingTempItem) {
-                    counts.finished += 1
-                } else {
-                    _ = TempProfiles.move(dirs.stage, name, dirs.stage, TempProfiles.stagedName(entry.name, prefix: TempProfiles.unfinishedPrefix))
-                    counts.unfinished += 1
+                if TempProfiles.move(dirs.stage, name, dirs.stage, TempProfiles.stagedName(entry.name, prefix: TempProfiles.unfinishedPrefix)) {
+                    counts.parked += 1
                 }
                 continue
             }
@@ -429,14 +426,13 @@ public struct Cleaner {
         return counts
     }
 
-    /// 没有要清的项时，收一下上次断在暂存目录里的临时配置（只这一类，不跑通用补删）。
-    /// 操作记录在但读不了时和正常清理一样，一项都不动。返回给人看的一句话；什么都没动是 nil
+    /// 没有要清的项时，收一下上次断在暂存目录里的临时配置（只这一类，不跑通用补删，也不删任何东西，所以不碰操作记录）。
+    /// 返回给人看的一句话；什么都没动是 nil
     public func tidyStaging() -> String? {
-        guard !log.loadChecked().unreadable, let c = recoverTempProfiles() else { return nil }
+        guard let c = recoverTempProfiles() else { return nil }
         var parts: [String] = []
         if c.restored > 0 { parts.append("放回 \(c.restored) 个") }
-        if c.finished > 0 { parts.append("删完 \(c.finished) 个") }
-        if c.unfinished > 0 { parts.append("\(c.unfinished) 个删不完，留在暂存目录给人看") }
+        if c.parked > 0 { parts.append("\(c.parked) 个上次删到一半，留在 \(tempStaging(safety.tempRoot!).path) 给人看") }
         return parts.isEmpty ? nil : "收拾了上次没做完的测试浏览器临时配置：" + parts.joined(separator: "，")
     }
 

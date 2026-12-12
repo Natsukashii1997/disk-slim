@@ -98,7 +98,7 @@ public enum TempProfiles {
 
     /// 清理器挪进暂存目录、还没核对完的名字：「核对中-原名-UUID」。补删只认纯 UUID 的名字，不会删它；中途断了，下次清理放回原处
     static let checkingPrefix = "核对中-"
-    /// 核对通过、开始删的名字：「删除中-原名-UUID」。中途断了，下次清理接着删，不放回（可能已经删了一半）
+    /// 核对通过、开始删的名字：「删除中-原名-UUID」。中途断了，下次清理改成「没删完」，不放回（可能已经删了一半）、也不接着删
     static let deletingPrefix = "删除中-"
     /// 删到一半停下的（里面有东西被换过或读不出来）：「没删完-原名-UUID」。恢复和补删都不认，留给人看
     static let unfinishedPrefix = "没删完-"
@@ -178,18 +178,6 @@ public enum TempProfiles {
         let ok = removeContents(fd, dev: expect.dev, hook: hook)
         close(fd)
         return ok && identity(at: parentFD, name) == expect && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
-    }
-
-    /// 删掉暂存目录里上次删到一半的。只认目录本身、和暂存目录在同一个卷上的
-    static func removeLeftover(at parentFD: Int32, _ name: String, hook: RemovalHook? = nil) -> Bool {
-        var parent = stat()
-        guard fstat(parentFD, &parent) == 0 else { return false }
-        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return false }
-        guard let id = identity(fd: fd), id.dev == parent.st_dev else { close(fd); return false }
-        let ok = removeContents(fd, dev: id.dev, hook: hook)
-        close(fd)
-        return ok && identity(at: parentFD, name) == id && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
     }
 
     /// 删掉目录句柄 fd 里的全部内容。每一项按读目录时记下的节点号认：删之前对不上（被换过）、
