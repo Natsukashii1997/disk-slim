@@ -14,9 +14,13 @@ public struct SafetyGuard {
     let workRoot: URL
     let places: [Place]
     let now: () -> Date
+    /// 测试浏览器临时配置所在的临时目录（`TempProfiles.root`）；nil 表示认不准，这一类一律不删
+    let tempRoot: URL?
 
-    public init(home: URL, workRoot: URL, places: [Place] = KnownPlaces.all, now: @escaping () -> Date = { Date() }) {
+    /// `isolated`：是不是沙盒自测（换了主目录）；nil 时按主目录是不是本机用户的来认
+    public init(home: URL, workRoot: URL, places: [Place] = KnownPlaces.all, isolated: Bool? = nil, now: @escaping () -> Date = { Date() }) {
         self.now = now
+        self.tempRoot = TempProfiles.root(home: home, isolated: isolated)
         self.home = home
         self.workRoot = workRoot
         self.places = places
@@ -37,7 +41,7 @@ public struct SafetyGuard {
             return "这一项没有清理方式"
         case .remove where f.kind == .tempProfile:
             // 临时目录第一层的浏览器配置目录：名字、形状都要对，自己和上面都不许是链接（临时目录按真实路径比，issue #45）
-            let root = TempProfiles.root(home: home)
+            guard let root = tempRoot else { return "认不准临时目录在哪，这一类不删" }
             if !f.paths.allSatisfy({ TempProfiles.allows($0, root: root) }) { return "不是临时目录里测试浏览器的配置目录" }
             return f.paths.contains { hasSymlink($0, under: root) } ? "路径里有符号链接" : nil
         case .remove where f.kind == .oldCopies || f.kind == .archive:

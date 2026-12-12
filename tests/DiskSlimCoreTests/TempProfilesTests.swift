@@ -6,7 +6,7 @@ import Testing
 @Suite struct TempProfilesTests {
     let t = TempDir()
     /// 沙盒主目录下的临时目录（不是真机的）
-    var root: URL { TempProfiles.root(home: t.url) }
+    var root: URL { TempProfiles.root(home: t.url)! }
 
     /// 造一个 Chromium 配置目录：`Local State`、`Default/Cookies`，所有层的修改时间都设成 `days` 天前
     @discardableResult
@@ -35,11 +35,34 @@ import Testing
     }
 
     @Test func 沙盒不碰真机的临时目录() {
-        #expect(TempProfiles.root(home: t.url).path.hasSuffix("/tmp"))
-        #expect(TempProfiles.root(home: t.url) != TempProfiles.systemRoot())
+        #expect(root.path.hasSuffix("/tmp"))
+        #expect(root != TempProfiles.systemRoot())
         let real = FileManager.default.homeDirectoryForCurrentUser
         #expect(TempProfiles.root(home: real) == TempProfiles.systemRoot())
-        #expect(TempProfiles.systemRoot().path.hasPrefix("/private/var/folders/"), "按真实路径，不带 /var 这层链接")
+        #expect(TempProfiles.systemRoot()?.path.hasPrefix("/private/var/folders/") == true, "按真实路径，不带 /var 这层链接")
+        // 命令行给了 --home 就是沙盒，哪怕给的正是真主目录（审查 P1-4）
+        let explicit = TempProfiles.root(home: real, isolated: true)
+        #expect(explicit != nil && explicit != TempProfiles.systemRoot() && explicit!.lastPathComponent == "tmp")
+    }
+
+    @Test func 系统临时目录不是该有的样子就不认() {
+        #expect(TempProfiles.validSystemRoot("/private/var/folders/19/41dqp8kj55x991m3vjqpxthc0000gn/T"))
+        for bad in ["/tmp", "/Users/me/T", "/private/var/folders/19/abc/T/x", "/private/var/folders/19/abc/C", "/var/folders/19/abc/T"] {
+            #expect(!TempProfiles.validSystemRoot(bad), "\(bad)")
+        }
+    }
+
+    @Test func 沙盒的tmp是链接时整类不碰() throws {
+        // 审查 P0-1：tmp 指到外面，原来会把外面的当成临时目录
+        let outside = profile("cdp-ext001", days: 5, bytes: 51 << 20, under: "outside")
+        try FileManager.default.createSymbolicLink(atPath: t.url.appendingPathComponent("tmp").path,
+                                                   withDestinationPath: outside.deletingLastPathComponent().path)
+        #expect(TempProfiles.root(home: t.url) == nil)
+        let report = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: healthyRunner(), memory: { nil }).run(now: now)
+        #expect(!report.findings.contains { $0.kind == .tempProfile })
+        let g = SafetyGuard(home: t.url, workRoot: t.url)
+        #expect(g.refusal(for: item([outside.path])) != nil)
+        #expect(g.refusal(for: item([t.url.appendingPathComponent("tmp/cdp-ext001").path])) != nil)
     }
 
     @Test func 三种前缀的旧配置目录合成一项_默认勾选_进自动清理() {
@@ -91,6 +114,42 @@ import Testing
         #expect(scan(noLsof).isEmpty)
     }
 
+    @Test func 进程表只有表头_打开的文件没收尾_都算查不到() {
+        profile("cdp-hdr001", days: 5)
+        let header = FakeRunner()
+        header.on(0, "COMMAND\n  \n") { a, _ in a.first == "ps" }
+        #expect(scan(header).isEmpty)
+        let cut = FakeRunner()
+        cut.on(0, "n/usr/bin/login\nn/private/var/fold") { a, _ in a.first == "/usr/sbin/lsof" }
+        #expect(scan(cut).isEmpty)
+        #expect(!scan().isEmpty, "对照：正常时列得出")
+    }
+
+    @Test func 看不懂的锁都算在用() throws {
+        let plain = profile("cdp-lkfile", days: 5)
+        t.file("tmp/cdp-lkfile/SingletonLock", modified: daysAgo(5))
+        t.setModified(plain, daysAgo(5))
+        let garbage = profile("cdp-lkjunk", days: 5)
+        try FileManager.default.createSymbolicLink(atPath: garbage.appendingPathComponent("SingletonLock").path, withDestinationPath: "host-notapid")
+        t.setModified(garbage, daysAgo(5))
+        let zero = profile("cdp-lkzero", days: 5)
+        lock(zero, pid: 0, days: 5)
+        #expect(TempProfiles.lock(plain) == .unknown && TempProfiles.lock(garbage) == .unknown && TempProfiles.lock(zero) == .unknown)
+        let ok = profile("cdp-lknone", days: 5)
+        #expect(TempProfiles.lock(ok) == .none)
+        #expect(scan().first?.paths == [ok.path])
+    }
+
+    @Test func 修改时间读不全算在用() {
+        let d = profile("cdp-sealed", days: 5)
+        let sealed = t.dir("tmp/cdp-sealed/Sealed", modified: daysAgo(5))
+        t.setModified(d, daysAgo(5))
+        chmod(sealed.path, 0)
+        defer { chmod(sealed.path, 0o755) }
+        #expect(TempProfiles.lastModified(d) == nil)
+        #expect(scan().isEmpty)
+    }
+
     @Test func 名字对但不是配置目录的_链接_不在第一层的_都不认() {
         t.file("tmp/cdp-notprof/readme.txt", bytes: 4096, modified: daysAgo(5))
         t.setModified(t.url.appendingPathComponent("tmp/cdp-notprof"), daysAgo(5))
@@ -135,7 +194,7 @@ import Testing
 
     @Test func 安全检查不认真机的临时目录_除非主目录是真的() {
         let g = SafetyGuard(home: t.url, workRoot: t.url)
-        let real = TempProfiles.systemRoot().appendingPathComponent("cdp-zzzzzz")
+        let real = TempProfiles.systemRoot()!.appendingPathComponent("cdp-zzzzzz")
         #expect(g.refusal(for: item([real.path])) != nil)
     }
 
@@ -153,6 +212,56 @@ import Testing
         #expect(batch.items.first?.outcome == .done, "\(batch.items.first?.message ?? "")")
         #expect(!FileManager.default.fileExists(atPath: a.path) && !FileManager.default.fileExists(atPath: b.path))
         #expect(FileManager.default.fileExists(atPath: keep.path))
+    }
+
+    // MARK: 清理器：检查和删除之间情况变了
+
+    func cleaner(_ run: CommandRunner, recheck: @escaping (Finding) -> String? = { _ in nil }) -> Cleaner {
+        Cleaner(safety: SafetyGuard(home: t.url, workRoot: t.url.appendingPathComponent("work")), runner: run,
+                log: .standard(home: t.url), recheck: recheck)
+    }
+
+    @Test func 复核之后目录被换成别的_不删() throws {
+        // 审查 P0-2：复核过了，删之前被换成一个普通目录
+        let a = profile("cdp-swap01", days: 5)
+        let aside = t.url.appendingPathComponent("aside")
+        let swap: (Finding) -> String? = { _ in
+            try! FileManager.default.moveItem(at: a, to: aside)
+            self.t.file("tmp/cdp-swap01/precious.txt", bytes: 100)
+            return nil
+        }
+        let batch = cleaner(FakeRunner(), recheck: swap).clean([item([a.path])])
+        #expect(batch.items.first?.outcome == .skipped)
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("precious.txt").path))
+        #expect(FileManager.default.fileExists(atPath: aside.appendingPathComponent("Local State").path))
+    }
+
+    @Test func 挪走后发现有程序打开着里面的文件_放回原处() throws {
+        // 审查 P1-1：用真的 ps、lsof，真的打开一个文件
+        let suffix = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10))
+        let a = profile("cdp-o" + suffix, days: 5), b = profile("cdp-f" + suffix, days: 5)
+        let handle = try #require(FileHandle(forReadingAtPath: a.appendingPathComponent("Default/Cookies").path))
+        defer { try? handle.close() }
+        let batch = cleaner(ProcessRunner()).clean([item([a.path, b.path])])
+        let r = try #require(batch.items.first)
+        #expect(r.outcome == .done, "\(r.message)")
+        #expect(r.message.contains("1 个还在用"), "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("Local State").path), "打开着的放回原处")
+        #expect(!FileManager.default.fileExists(atPath: b.path))
+    }
+
+    @Test func 挪走后浏览器又起来了_放回原处() throws {
+        let a = profile("cdp-late01", days: 5)
+        let run = FakeRunner()
+        var calls = 0
+        let late = ScriptedRunner { args in
+            guard args.first == "ps" else { return run.run(args, cwd: nil) }
+            calls += 1
+            return calls == 1 ? (0, "login\n") : (0, "Google Chrome --user-data-dir=/var/folders/x/T/cdp-late01\n")
+        }
+        let batch = cleaner(late).clean([item([a.path])])
+        #expect(batch.items.first?.outcome == .skipped, "\(batch.items.first?.message ?? "")")
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("Local State").path))
     }
 
     @Test func 清单外的临时目录扣掉已经列出的_不重复算() throws {
@@ -192,4 +301,11 @@ import Testing
         #expect(batch.items.first?.outcome == .skipped)
         #expect(FileManager.default.fileExists(atPath: a.path))
     }
+}
+
+/// 每次调用都现算回复（同一条命令前后两次给不同结果）
+final class ScriptedRunner: CommandRunner {
+    let reply: ([String]) -> (status: Int32, output: String)
+    init(_ reply: @escaping ([String]) -> (status: Int32, output: String)) { self.reply = reply }
+    func run(_ args: [String], cwd: URL?) -> (status: Int32, output: String) { reply(args) }
 }

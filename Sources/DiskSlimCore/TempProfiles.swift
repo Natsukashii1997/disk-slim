@@ -3,38 +3,55 @@ import Foundation
 /// 临时目录里自动化脚本启动浏览器时建的配置目录（issue #45）。
 /// 截图、测试脚本常用 `mkdtemp` 在系统临时目录里建一个 Chrome 配置目录（`--user-data-dir`），用完只关浏览器不删目录；
 /// macOS 平时不清这个目录。2026-12-10、12-11 两天，personal-ai-os 的截图脚本这样留下了 424 个，共 14.8 GB。
-/// 只认临时目录第一层、名字和形状都对得上的（规则写在这里，扫描、删除前的安全检查、执行前复核共用）。
+/// 只认临时目录第一层、名字和形状都对得上的（规则写在这里，扫描、删除前的安全检查、执行前复核、清理器共用）。
+/// 凡是查不到、读不全的（进程表、打开的文件、锁、修改时间、临时目录本身）一律当在用，不当没人用（G-39）。
 public enum TempProfiles {
     /// 名字前缀：自己写的截图脚本常用的 `cdp-`，Puppeteer、Playwright 默认的配置目录名
     public static let prefixes = ["cdp-", "puppeteer_dev_chrome_profile-", "playwright_chromiumdev_profile-"]
     /// 这么久没改动才算用完了（浏览器开着时会不停写 `Default/` 里的文件）
     static let idleSeconds: TimeInterval = 86_400
 
-    /// 本机用户的临时目录（`getconf DARWIN_USER_TEMP_DIR`），按真实路径：`/var` 是指向 `/private/var` 的链接
-    public static func systemRoot() -> URL {
+    // MARK: 临时目录在哪
+
+    /// 本机用户的临时目录（`getconf DARWIN_USER_TEMP_DIR`），按真实路径。取不到、或不是 `/private/var/folders/…/T` 的样子时为 nil，
+    /// 这一类就不扫不删；不退回 `TMPDIR`（环境变量能被改成任何地方）
+    public static func systemRoot() -> URL? {
         var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
         let n = confstr(_CS_DARWIN_USER_TEMP_DIR, &buf, buf.count)
-        let path = n > 0 && n <= buf.count ? String(cString: buf) : NSTemporaryDirectory()
-        return resolved(URL(fileURLWithPath: path))
+        guard n > 0, n <= buf.count, let real = realPath(String(cString: buf)) else { return nil }
+        return validSystemRoot(real) ? URL(fileURLWithPath: real) : nil
     }
 
-    /// 这个主目录对应的临时目录：真主目录用本机的；沙盒（换了主目录）用 `<主目录>/tmp`，绝不碰真机的
-    public static func root(home: URL) -> URL {
-        let real = home.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
-        return real ? systemRoot() : resolved(home.appendingPathComponent("tmp"))
+    /// 系统临时目录的样子：`/private/var/folders/<两位>/<一串>/T`
+    static func validSystemRoot(_ path: String) -> Bool {
+        let parts = URL(fileURLWithPath: path).pathComponents
+        return parts.count == 7 && Array(parts.prefix(4)) == ["/", "private", "var", "folders"] && parts[6] == "T"
+            && !parts[4].isEmpty && !parts[5].isEmpty && !parts.contains("..") && !parts.contains(".")
     }
 
-    /// 真实路径（全局坑 G-38）：路径还不存在时，解析存在的那一段上级，再接上剩下的
-    static func resolved(_ url: URL) -> URL {
-        let path = url.standardizedFileURL.path
-        if let p = realpath(path, nil) {
-            defer { free(p) }
-            return URL(fileURLWithPath: String(cString: p))
-        }
-        let parent = url.standardizedFileURL.deletingLastPathComponent()
-        if parent.path == path { return url.standardizedFileURL }
-        return resolved(parent).appendingPathComponent(url.lastPathComponent)
+    /// 沙盒（自测时换了主目录）用的临时目录：`<主目录>/tmp`。`tmp` 自己是链接、或不是目录时为 nil，绝不顺着链接走到别处
+    static func sandboxRoot(home: URL) -> URL? {
+        guard let realHome = realPath(home.path) else { return nil }
+        let tmp = URL(fileURLWithPath: realHome).appendingPathComponent("tmp")
+        var st = stat()
+        if lstat(tmp.path, &st) != 0 { return errno == ENOENT ? tmp : nil }
+        return (st.st_mode & S_IFMT) == S_IFDIR ? tmp : nil
     }
+
+    /// 这个主目录对应的临时目录。`isolated` 明确说是不是沙盒；nil 时按主目录是不是本机用户的来认
+    public static func root(home: URL, isolated: Bool? = nil) -> URL? {
+        let sandbox = isolated ?? (home.standardizedFileURL != FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL)
+        return sandbox ? sandboxRoot(home: home) : systemRoot()
+    }
+
+    /// 真实路径（全局坑 G-38）；不存在或解析不了为 nil
+    static func realPath(_ path: String) -> String? {
+        guard let p = realpath(path, nil) else { return nil }
+        defer { free(p) }
+        return String(cString: p)
+    }
+
+    // MARK: 认不认
 
     /// 名字对得上：前缀后面跟 1–32 个字母或数字（`mkdtemp` 补的随机串）
     static func nameMatches(_ name: String) -> Bool {
@@ -45,12 +62,13 @@ public enum TempProfiles {
         }
     }
 
-    /// 允许当成「测试浏览器的临时配置」处理：正是临时目录第一层、名字对得上、自己不是链接、里面是 Chromium 配置目录的样子
+    /// 允许当成「测试浏览器的临时配置」处理：正是临时目录第一层、名字对得上、自己不是链接、里面是 Chromium 配置目录的样子，
+    /// 而且临时目录现在的真实路径还是它（上级没被换成链接）
     public static func allows(_ path: String, root: URL) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)
         if parts.contains(where: { $0 == "." || $0 == ".." }) { return false }
         let url = URL(fileURLWithPath: path)
-        guard url.deletingLastPathComponent().standardizedFileURL.pathComponents == root.standardizedFileURL.pathComponents,
+        guard url.deletingLastPathComponent().path == root.path, realPath(root.path) == root.path,
               nameMatches(url.lastPathComponent) else { return false }
         return isDir(url) && looksLikeProfile(url)
     }
@@ -68,17 +86,76 @@ public enum TempProfiles {
         return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
     }
 
+    /// 目录是哪一个（设备号 + 节点号）：挪走前后对一下，确认挪走的就是刚检查过的那个
+    struct Identity: Equatable { let dev: Int32; let ino: UInt64 }
+    static func identity(_ url: URL) -> Identity? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return Identity(dev: st.st_dev, ino: st.st_ino)
+    }
+
+    // MARK: 在不在用
+
+    /// 进程表（`ps -axo command`）。失败、空的、只有表头的都算查不到
+    static func processes(_ runner: CommandRunner) -> String? {
+        let r = runner.run(["ps", "-axo", "command"], cwd: nil)
+        let lines = r.output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return r.status == 0 && lines.contains(where: { $0 != "COMMAND" }) ? r.output : nil
+    }
+
+    /// 打开着的文件。和 `OpenFiles.list` 一样，另外输出没以换行结尾的（最后一条可能被截断）也算查不到
+    static func openFiles(_ runner: CommandRunner) -> [String]? {
+        let r = runner.run(["/usr/sbin/lsof", "-n", "-w", "-u", String(getuid()), "-Fn"], cwd: nil)
+        let paths = r.output.split(separator: "\n").filter { $0.hasPrefix("n/") }.map { String($0.dropFirst()) }
+        return r.status == 0 && r.output.hasSuffix("\n") && !paths.isEmpty ? paths : nil
+    }
+
+    /// Chrome 开着时在配置目录里放一个链接 `SingletonLock`，指向「主机名-进程号」；退出时删掉，崩溃或被杀时会留下
+    enum Lock: Equatable { case none, pid(Int32), unknown }
+    static func lock(_ dir: URL) -> Lock {
+        let path = dir.appendingPathComponent("SingletonLock").path
+        var st = stat()
+        if lstat(path, &st) != 0 { return errno == ENOENT ? .none : .unknown }
+        guard (st.st_mode & S_IFMT) == S_IFLNK, let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: path),
+              let dash = dest.lastIndex(of: "-"), let pid = Int32(dest[dest.index(after: dash)...]), pid > 0 else { return .unknown }
+        return .pid(pid)
+    }
+
+    /// 进程还在（没权限发信号也算在）
+    static func processAlive(_ pid: Int32) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// 目录和往下两层里最新的修改时间；有一处读不出（没权限、读到一半出错）就是 nil，当作看不出
+    static func lastModified(_ dir: URL) -> Date? {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard var latest = (try? dir.resourceValues(forKeys: Set(keys)))?.contentModificationDate else { return nil }
+        var failed = false
+        guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: keys, options: [],
+                                                     errorHandler: { _, _ in failed = true; return true }) else { return nil }
+        for case let u as URL in e {
+            if e.level >= 2 { e.skipDescendants() }
+            guard let d = (try? u.resourceValues(forKeys: Set(keys)))?.contentModificationDate else { return nil }
+            if d > latest { latest = d }
+        }
+        return failed ? nil : latest
+    }
+
     /// 还不能删的原因；空表示可以删。查不到的一律当在用（G-39）
-    /// - processes：`ps -axo command` 的输出；按目录名比（随机串，`ps` 里写的是 `/var/…`，和真实路径对不上）
-    /// - open：打开着的文件（`OpenFiles.list`）
-    static func blockers(_ dir: URL, processes: String?, open: [String]?, now: Date,
-                         modifiedAt: (URL) -> Date? = { latestModification($0) },
+    /// - processes：`processes(_:)` 的结果；按目录名比（随机串，`ps` 里写的是 `/var/…`，和真实路径对不上）
+    /// - open：`openFiles(_:)` 的结果
+    /// - name：按哪个名字查进程（挪进暂存目录后传原来的名字）
+    static func blockers(_ dir: URL, processes: String?, open: [String]?, now: Date, name: String? = nil,
                          alive: (Int32) -> Bool = processAlive) -> [String] {
-        var reasons: [String] = []
         guard let processes else { return ["查不到有没有浏览器在用"] }
-        if processes.contains(dir.lastPathComponent) { reasons.append("浏览器正开着它") }
-        if let pid = lockOwner(dir), alive(pid) { reasons.append("浏览器可能还开着") }
-        if let at = modifiedAt(dir) {
+        var reasons: [String] = []
+        if processes.contains(name ?? dir.lastPathComponent) { reasons.append("浏览器正开着它") }
+        switch lock(dir) {
+        case .none: break
+        case .pid(let pid): if alive(pid) { reasons.append("浏览器可能还开着") }
+        case .unknown: reasons.append("看不懂浏览器留下的锁")
+        }
+        if let at = lastModified(dir) {
             if now.timeIntervalSince(at) < idleSeconds { reasons.append("1 天内用过") }
         } else {
             reasons.append("看不出最后用的时间")
@@ -86,29 +163,16 @@ public enum TempProfiles {
         if let reason = OpenFiles.inUse([dir], open: open) { reasons.append(reason) }
         return reasons
     }
-
-    /// Chrome 开着时在配置目录里放一个链接 `SingletonLock`，指向「主机名-进程号」；退出时删掉，崩溃或被杀时会留下
-    static func lockOwner(_ dir: URL) -> Int32? {
-        guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: dir.appendingPathComponent("SingletonLock").path),
-              let tail = dest.split(separator: "-").last else { return nil }
-        return Int32(tail)
-    }
-
-    /// 进程还在（没权限发信号也算在）
-    static func processAlive(_ pid: Int32) -> Bool {
-        guard pid > 0 else { return false }
-        return kill(pid, 0) == 0 || errno == EPERM
-    }
 }
 
 /// 扫临时目录第一层，把可以删的配置目录合成一项（默认勾选、可进自动清理）
 public struct TempProfileScanner {
-    let root: URL
+    let root: URL?
     let now: Date
     let runner: CommandRunner
     let minBytes: Int64
 
-    public init(root: URL, now: Date = Date(), runner: CommandRunner = ProcessRunner(), minBytes: Int64 = 50 * 1_048_576) {
+    public init(root: URL?, now: Date = Date(), runner: CommandRunner = ProcessRunner(), minBytes: Int64 = 50 * 1_048_576) {
         self.root = root
         self.now = now
         self.runner = runner
@@ -116,20 +180,20 @@ public struct TempProfileScanner {
     }
 
     public func scan() -> [Finding] {
+        guard let root else { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
         let candidates = names.filter(TempProfiles.nameMatches).map { root.appendingPathComponent($0) }
             .filter { TempProfiles.allows($0.path, root: root) }
         if candidates.isEmpty { return [] }
-        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-        let processes = ps.status == 0 && !ps.output.isEmpty ? ps.output : nil
-        let open = OpenFiles.list(runner)
+        let processes = TempProfiles.processes(runner)
+        let open = TempProfiles.openFiles(runner)
         let eligible = candidates.filter { TempProfiles.blockers($0, processes: processes, open: open, now: now).isEmpty }
             .map(\.path).sorted()
         if eligible.isEmpty { return [] }
         let bytes = allocatedSize(eligible.map { URL(fileURLWithPath: $0) })
         if bytes < minBytes { return [] }
         return [Finding(area: .hidden, category: Category.tempProfile, title: "\(Category.tempProfile) · \(eligible.count) 个",
-                        detail: "截图、测试脚本启动浏览器时建的，用完没删。只列 1 天以上没动、没有浏览器在用的，删了不影响任何东西",
+                        detail: "名字和里面的样子都是截图、测试脚本启动浏览器时建的临时配置，用完没删；只列 1 天以上没动、没有浏览器在用的",
                         paths: eligible, bytes: bytes, risk: .safe, suggested: true, cleanup: .remove)]
     }
 }

@@ -8,11 +8,14 @@ public struct Scan {
     public var runner: CommandRunner
     /// 读内存和交换文件。沙盒（换了主目录）时不读真实电脑的
     public var memory: () -> MemoryStatus?
+    /// 是不是沙盒自测（命令行给了 `--home`）。nil 时按主目录是不是本机用户的来认；决定临时目录用真机的还是 `<主目录>/tmp`
+    public var isolated: Bool?
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                 workRoot: URL? = nil,
                 meta: FileMetadata = SpotlightMetadata(),
-                runner: CommandRunner = ProcessRunner(), memory: (() -> MemoryStatus?)? = nil) {
+                runner: CommandRunner = ProcessRunner(), memory: (() -> MemoryStatus?)? = nil, isolated: Bool? = nil) {
+        self.isolated = isolated
         self.home = home
         self.workRoot = workRoot ?? home.appendingPathComponent("Documents/ChatGPT/个人/work")
         self.meta = meta
@@ -31,7 +34,7 @@ public struct Scan {
             + applyHistory(applyAvailability(KnownPlacesScanner(home: home, now: now, openFiles: { OpenFiles.list(runner) }).scan(), runner: runner),
                            history: OperationLog.standard(home: home).load(readOnly: true), now: now)
             + LeftoverScanner(home: home, now: now).scan()
-            + TempProfileScanner(root: TempProfiles.root(home: home), now: now, runner: runner).scan()
+            + TempProfileScanner(root: TempProfiles.root(home: home, isolated: isolated), now: now, runner: runner).scan()
             + applyAvailability(CodexSubtasks.scan(home: home, runner: runner, now: now), runner: runner)
             + Self.swap(memory(), now: now),
             DecisionLog.standard(home: home).load(readOnly: true))
@@ -49,7 +52,11 @@ public struct Scan {
         // 盘点里减掉清单已经列过的，剩下的大目录单列，两边加起来不重复算
         var covered: [String: Int64] = [:]
         for f in known where f.area == .hidden && f.kind != .codexSubtasks { // 子任务记录已经算在 Codex 对话记录里
-            for (i, p) in f.paths.enumerated() { covered[Self.inventoryKey(p)] = i == 0 ? f.bytes : 0 }
+            // 临时目录里的配置目录按真实路径记（`/private/var/…`），和盘点（`du`）同一种写法；规范化会把它改成 `/var/…`，
+            // 扣不掉就算两遍（issue #45，G-38）。别的照旧
+            for (i, p) in f.paths.enumerated() {
+                covered[f.kind == .tempProfile ? p : URL(fileURLWithPath: p).standardizedFileURL.path] = i == 0 ? f.bytes : 0
+            }
         }
         covered[downloads.standardizedFileURL.path] = downloadsBytes ?? 0
         covered[trash.standardizedFileURL.path] = trashBytes ?? 0
@@ -59,13 +66,6 @@ public struct Scan {
                           downloadsBytes: downloadsBytes, trashBytes: trashBytes,
                           needsAccess: [("下载文件夹", downloads), ("废纸篓", home.appendingPathComponent(".Trash"))]
                             .filter { blockedByPrivacy($0.1) }.map(\.0))
-    }
-
-    /// 和盘点里的路径同一种写法。规范化会把存在的 `/private/var/…` 改写成 `/var/…`，盘点（`du`）记的是 `/private/…`，
-    /// 改写了就扣不掉，同一块空间算两遍（临时目录里的浏览器配置，issue #45；全局坑 G-38）
-    static func inventoryKey(_ path: String) -> String {
-        let std = URL(fileURLWithPath: path).standardizedFileURL.path
-        return path.hasPrefix("/private/") && !std.hasPrefix("/private/") ? "/private" + std : std
     }
 
     /// 内存不够时系统拿硬盘顶着，这部分不属于任何文件夹，`du`、访达里都看不到。2026-12-10 它占了 26 GB，磁盘满有四分之一是它。
@@ -101,9 +101,8 @@ public struct Scan {
         }
         // 临时目录里的浏览器配置：扫描后又被浏览器用上、又写过的不删（按现在的时间判，扫描结果最长可能是 1 小时前的）
         if f.kind == .tempProfile {
-            let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-            let processes = ps.status == 0 && !ps.output.isEmpty ? ps.output : nil
-            let open = OpenFiles.list(runner)
+            let processes = TempProfiles.processes(runner)
+            let open = TempProfiles.openFiles(runner)
             for dir in urls {
                 let reasons = TempProfiles.blockers(dir, processes: processes, open: open, now: now)
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
@@ -111,7 +110,7 @@ public struct Scan {
         }
         // worktree 构建产物：执行前把「是 Rust 构建目录」「正在用」再判一遍（扫描和清理之间可能过了很久，自动清理用的结果最长 1 小时前）
         if f.cleanup == .remove {
-            let safety = SafetyGuard(home: home, workRoot: workRoot)
+            let safety = SafetyGuard(home: home, workRoot: workRoot, isolated: isolated)
             if safety.mustBeIdle(f), let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
             for dir in urls where BuildScanner.allows(dir.path, home: home, workRoot: workRoot) {
                 let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
@@ -133,7 +132,7 @@ public struct Scan {
 
     /// 命令行和桌面应用共用的清理器。`sandbox` 为 true 时不运行清理命令（它们作用在真实电脑上）。
     public func cleaner(sandbox: Bool = false, userConfirmed: Bool = false) -> Cleaner {
-        Cleaner(safety: SafetyGuard(home: home, workRoot: workRoot), runner: runner, log: .standard(home: home),
+        Cleaner(safety: SafetyGuard(home: home, workRoot: workRoot, isolated: isolated), runner: runner, log: .standard(home: home),
                 recheck: { self.recheck($0) }, allowCommands: !sandbox, userConfirmed: userConfirmed)
     }
 }

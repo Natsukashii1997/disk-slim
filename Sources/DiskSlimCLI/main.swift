@@ -32,7 +32,7 @@ if workRoot != nil && sandboxHome == nil {
     exit(2)
 }
 let home = sandboxHome ?? FileManager.default.homeDirectoryForCurrentUser
-let scan = Scan(home: home, workRoot: workRoot)
+let scan = Scan(home: home, workRoot: workRoot, isolated: sandboxHome != nil)
 // 指定了 --home 就是沙盒自测：不运行清理命令，它们会作用在真实电脑上
 let cleaner = scan.cleaner(sandbox: sandboxHome != nil)
 let riskLabel: [Risk: String] = [.safe: "安全", .confirm: "需确认", .readOnly: "只展示"]
