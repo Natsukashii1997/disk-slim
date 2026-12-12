@@ -435,26 +435,109 @@ import Testing
     @Test func 删的时候里面的子目录被换成别的_不删换进来的() throws {
         // 第 3 轮审查 P0-1：已经核对、打开了配置目录，读完名字后 Default 被换成一个普通目录
         let a = profile("cdp-subsw1", days: 5)
-        let mine = (TempProfiles.realPath(t.url.path) ?? t.url.path) + "/"
         let aside = t.url.appendingPathComponent("aside-default")
         var swapped = false
-        TempProfiles.beforeRemoving = { fd, name in
-            guard !swapped, name == "Default", let dir = TempProfiles.path(of: fd), dir.hasPrefix(mine) else { return }
+        var c = cleaner(FakeRunner())
+        c.beforeRemovingTempItem = { fd, name in
+            guard !swapped, name == "Default", let dir = TempProfiles.path(of: fd) else { return }
             swapped = true
             let d = URL(fileURLWithPath: dir).appendingPathComponent("Default")
             try? FileManager.default.moveItem(at: d, to: aside)
             try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: false)
             FileManager.default.createFile(atPath: d.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
         }
-        defer { TempProfiles.beforeRemoving = nil }
-        let r = try #require(cleaner(FakeRunner()).clean([item([a.path])]).items.first)
+        let r = try #require(c.clean([item([a.path])]).items.first)
         #expect(swapped)
         #expect(r.outcome != .done, "\(r.message)")
-        let stage = cleaner(FakeRunner()).tempStaging(root)
+        let stage = c.tempStaging(root)
         let left = try FileManager.default.contentsOfDirectory(atPath: stage.path).filter { !$0.hasPrefix(".") }
         #expect(left.contains { FileManager.default.fileExists(atPath: stage.appendingPathComponent($0 + "/Default/precious.txt").path) },
                 "换进来的没删：\(left)")
+        // 第 4 轮：再收尾两次也不碰
+        c.beforeRemovingTempItem = nil
+        _ = c.tidyStaging(); _ = c.tidyStaging()
+        #expect(left.contains { FileManager.default.fileExists(atPath: stage.appendingPathComponent($0 + "/Default/precious.txt").path) })
     }
+
+    @Test func 恢复时删不完的_改成没删完_以后不再自动删() throws {
+        // 第 4 轮审查 P1-1：上次断在「删除中」，这次恢复接着删时里面有东西被换过
+        let a = profile("cdp-rcvfl1", days: 5)
+        var c = cleaner(FakeRunner())
+        let stage = c.tempStaging(root)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let half = stage.appendingPathComponent(TempProfiles.stagedName("cdp-rcvfl1", prefix: TempProfiles.deletingPrefix))
+        try FileManager.default.moveItem(at: a, to: half)
+        var swapped = false
+        c.beforeRemovingTempItem = { fd, name in
+            guard !swapped, name == "Default", let dir = TempProfiles.path(of: fd) else { return }
+            swapped = true
+            let d = URL(fileURLWithPath: dir).appendingPathComponent("Default")
+            try? FileManager.default.removeItem(at: d)
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: false)
+            FileManager.default.createFile(atPath: d.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
+        }
+        _ = c.tidyStaging()
+        #expect(swapped)
+        c.beforeRemovingTempItem = nil
+        _ = c.tidyStaging(); _ = c.tidyStaging()
+        let left = try FileManager.default.contentsOfDirectory(atPath: stage.path).filter { !$0.hasPrefix(".") }
+        #expect(left.count == 1 && left[0].hasPrefix(TempProfiles.unfinishedPrefix), "\(left)")
+        #expect(left.contains { FileManager.default.fileExists(atPath: stage.appendingPathComponent($0 + "/Default/precious.txt").path) })
+    }
+
+    @Test func 收尾不跑通用补删_暂存目录上面几层是链接也不动外面() throws {
+        // 第 4 轮审查 P0-1：主目录下的 Library 被换成指到外面的链接，外面恰好有补删认得的名字
+        t.dir("tmp")
+        let outside = t.url.appendingPathComponent("outside/Library")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: t.url.appendingPathComponent("Library"), withDestinationURL: outside)
+        let c = cleaner(FakeRunner())
+        // 通过链接建，实际落在外面
+        let uuidDir = c.staging.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: uuidDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: uuidDir.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
+        t.setModified(uuidDir, daysAgo(1))
+        let leftover = c.tempStaging(root).appendingPathComponent(TempProfiles.stagedName("cdp-ext002", prefix: TempProfiles.deletingPrefix))
+        try FileManager.default.createDirectory(at: leftover, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: leftover.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
+        let note = c.tidyStaging()
+        #expect(FileManager.default.fileExists(atPath: uuidDir.appendingPathComponent("precious.txt").path), "通用补删不跑")
+        #expect(FileManager.default.fileExists(atPath: leftover.appendingPathComponent("precious.txt").path), "暂存目录路径上有链接，不进")
+        #expect(note == nil)
+    }
+
+    @Test func 收尾在操作记录读不了时不动_动了要说() throws {
+        let a = profile("cdp-tidy01", days: 5)
+        let c = cleaner(FakeRunner())
+        let stage = c.tempStaging(root)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let half = stage.appendingPathComponent(TempProfiles.stagedName("cdp-tidy01", prefix: TempProfiles.deletingPrefix))
+        try FileManager.default.moveItem(at: a, to: half)
+        let history = c.log.url
+        FileManager.default.createFile(atPath: history.path, contents: Data("[]".utf8))
+        chmod(history.path, 0)
+        #expect(c.tidyStaging() == nil)
+        #expect(FileManager.default.fileExists(atPath: half.path), "操作记录读不了：和正常清理一样，一项都不动")
+        chmod(history.path, 0o644)
+        let note = try #require(c.tidyStaging())
+        #expect(note.contains("删完 1 个"), "\(note)")
+        #expect(!FileManager.default.fileExists(atPath: half.path))
+    }
+
+    @Test func 两个配置目录共用硬链接_释放空间只算一份() throws {
+        // 第 4 轮审查 P2-2：先批量量大小，同一批里的硬链接也要去重
+        let a = profile("cdp-hard01", days: 5, bytes: 1 << 20), b = profile("cdp-hard02", days: 5, bytes: 4096)
+        let shared = a.appendingPathComponent("Default/Shared")
+        FileManager.default.createFile(atPath: shared.path, contents: Data(count: 2 << 20))
+        try FileManager.default.linkItem(at: shared, to: b.appendingPathComponent("Default/Shared"))
+        t.setModified(shared, daysAgo(5)) // 两个名字指向同一个节点，改一次两边都旧
+        for d in [a, b] { t.setModified(d.appendingPathComponent("Default"), daysAgo(5)); t.setModified(d, daysAgo(5)) }
+        let expected = allocatedSize([a, b])
+        let r = try #require(cleaner(FakeRunner()).clean([item([a.path, b.path])]).items.first)
+        #expect(r.outcome == .done, "\(r.message)")
+        #expect(r.freedBytes == expected, "\(r.freedBytes) vs \(expected)")
+    }
+
 
     @Test func 挪走后里面又被写过_放回原处() throws {
         // 第 2 轮审查 P1-1：挪走后有程序写了里面的文件、写完关了、退出了，最后一次查时已经看不到它

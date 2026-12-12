@@ -126,6 +126,9 @@ public struct Cleaner {
     /// 沙盒自测时关掉：清理命令作用在真实电脑上，不受 --home 影响
     let allowCommands: Bool
 
+    /// 只给测试用：删临时配置时逐项删之前调一下（第 4 轮审查 P3-1：不用全局变量）
+    var beforeRemovingTempItem: TempProfiles.RemovalHook?
+
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
                 log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
                 availableSpace: @escaping (URL) -> Int64? = { diskStatus(of: $0)?.availableBytes },
@@ -355,21 +358,33 @@ public struct Cleaner {
         return staging.appendingPathComponent("临时配置-" + tag)
     }
 
-    /// 打开临时目录和它的暂存目录，之后挪、删都按这两个句柄来：路径中途被换成链接也找不偏
+    /// 打开临时目录和它的暂存目录，之后挪、删都按这两个句柄来：路径中途被换成链接也找不偏。
+    /// 暂存目录从主目录起逐层按句柄打开，任何一层是链接都不进（第 4 轮审查 P0-1）；缺的层用 0700 建
     private func openTempDirs(_ root: URL, create: Bool) -> (root: Int32, stage: Int32, stageURL: URL)? {
         let stage = tempStaging(root)
-        guard stagingUsable else { return nil }
-        if create {
-            guard (try? FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)) != nil, stagingUsable else { return nil }
+        let home = safety.home.path
+        guard stage.path.hasPrefix(home + "/") else { return nil }
+        let parts = stage.path.dropFirst(home.count + 1).split(separator: "/").map(String.init)
+        var fd = open(home, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        for part in parts {
+            var next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0 && errno == ENOENT && create, mkdirat(fd, part, 0o700) == 0 || errno == EEXIST {
+                next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            close(fd)
+            guard next >= 0 else { return nil }
+            fd = next
         }
+        // 暂存目录只能是自己的、别人写不进
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_uid == getuid(), st.st_mode & (S_IWGRP | S_IWOTH) == 0 else { close(fd); return nil }
         let r = TempProfiles.openDir(root.path)
-        guard r >= 0 else { return nil }
+        guard r >= 0 else { close(fd); return nil }
         // 临时目录是 realpath 过的，路径上没有链接；再核一次手里打开的就是它
         guard TempProfiles.realPath(root.path) == root.path, let held = TempProfiles.identity(fd: r), let onPath = TempProfiles.identity(root),
-              held == onPath else { close(r); return nil }
-        let s = TempProfiles.openDir(stage.path)
-        guard s >= 0 else { close(r); return nil }
-        return (r, s, stage)
+              held == onPath else { close(r); close(fd); return nil }
+        return (r, fd, stage)
     }
 
     /// 拿暂存目录的锁（不等）：清理和恢复都拿着它，同一时间只有一个清理在动这个暂存目录。
@@ -377,31 +392,53 @@ public struct Cleaner {
     private func lockTempStage(_ stageFD: Int32) -> Int32? {
         let fd = openat(stageFD, TempProfiles.lockName, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return nil }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(),
+              flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return nil }
         return fd
     }
 
     /// 上次清理断在暂存目录里的（被强退、断电）：拿到锁就说明没有别的清理还在处理它们。
     /// 还在核对的、还是配置目录样子的放回原处（原处已经有同名的就留着，下次再试）；不像配置目录的留着不动；
-    /// 已经开始删的接着删完（可能已经删了一半，不当成完整配置放回）
-    func recoverTempProfiles() {
-        guard let root = safety.tempRoot, let dirs = openTempDirs(root, create: false) else { return }
+    /// 已经开始删的接着删完（可能已经删了一半，不当成完整配置放回）；接着删也删不完的改成「没删完」，以后不再自动删。
+    /// 返回放回、删完、没删完各几个；没动手（暂存目录用不了、别的清理拿着锁）是 nil
+    @discardableResult
+    func recoverTempProfiles() -> (restored: Int, finished: Int, unfinished: Int)? {
+        guard let root = safety.tempRoot, let dirs = openTempDirs(root, create: false) else { return nil }
         defer { close(dirs.root); close(dirs.stage) }
-        guard let lock = lockTempStage(dirs.stage) else { return }
+        guard let lock = lockTempStage(dirs.stage) else { return nil }
         defer { close(lock) }
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: dirs.stageURL.path)) ?? [] {
+        var counts = (restored: 0, finished: 0, unfinished: 0)
+        for name in TempProfiles.names(in: dirs.stage) {
             guard let entry = TempProfiles.stagedEntry(name), TempProfiles.identity(at: dirs.stage, name) != nil else { continue }
-            if entry.deleting { _ = TempProfiles.removeLeftover(at: dirs.stage, name); continue }
+            if entry.deleting {
+                if TempProfiles.removeLeftover(at: dirs.stage, name, hook: beforeRemovingTempItem) {
+                    counts.finished += 1
+                } else {
+                    _ = TempProfiles.move(dirs.stage, name, dirs.stage, TempProfiles.stagedName(entry.name, prefix: TempProfiles.unfinishedPrefix))
+                    counts.unfinished += 1
+                }
+                continue
+            }
             let fd = openat(dirs.stage, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { continue }
             let profile = TempProfiles.looksLikeProfile(fd: fd)
             close(fd)
-            if profile { _ = TempProfiles.move(dirs.stage, name, dirs.root, entry.name) }
+            if profile, TempProfiles.move(dirs.stage, name, dirs.root, entry.name) { counts.restored += 1 }
         }
+        return counts
     }
 
-    /// 只补删和恢复暂存目录（这次没有要清的项时也让上次断掉的有机会收尾）
-    public func tidyStaging() { clearStaging() }
+    /// 没有要清的项时，收一下上次断在暂存目录里的临时配置（只这一类，不跑通用补删）。
+    /// 操作记录在但读不了时和正常清理一样，一项都不动。返回给人看的一句话；什么都没动是 nil
+    public func tidyStaging() -> String? {
+        guard !log.loadChecked().unreadable, let c = recoverTempProfiles() else { return nil }
+        var parts: [String] = []
+        if c.restored > 0 { parts.append("放回 \(c.restored) 个") }
+        if c.finished > 0 { parts.append("删完 \(c.finished) 个") }
+        if c.unfinished > 0 { parts.append("\(c.unfinished) 个删不完，留在暂存目录给人看") }
+        return parts.isEmpty ? nil : "收拾了上次没做完的测试浏览器临时配置：" + parts.joined(separator: "，")
+    }
 
     /// 临时目录里测试浏览器的配置目录（issue #45）。检查和删除之间目录可能被换掉、浏览器可能又用上，所以：
     /// 1. 每个目录动手前现查名字、形状、锁、修改时间，记下它是哪一个（设备号 + 节点号），排他改名挪进暂存目录，
@@ -442,7 +479,12 @@ public struct Cleaner {
         var bytes: Int64 = 0, deleted = 0, failed = 0
         if !moved.isEmpty {
             // 量大小要把整棵树走一遍，比较慢：放在最后一次查之前，查完马上删，中间不留长空档
-            let measurements = moved.map { meter.measure(dirs.stageURL.appendingPathComponent($0.staged)) }
+            var batchIDs = Set<FileID>()
+            let measurements = moved.map { m in
+                let r = meter.measure(dirs.stageURL.appendingPathComponent(m.staged), excluding: batchIDs)
+                batchIDs.formUnion(r.fileIDs) // 同一批里共用的硬链接只计一次；前一个没删成时少算，不会多算
+                return r
+            }
             let processes = TempProfiles.processes(runner), open = TempProfiles.openFiles(runner)
             // 暂存目录这期间被换掉（挪走、换成链接）：路径上查到的不是手里这个，查的结果不作数，全部放回
             let heldStage = TempProfiles.identity(fd: dirs.stage), pathStage = TempProfiles.identity(dirs.stageURL)
@@ -461,7 +503,7 @@ public struct Cleaner {
                 // 改成「删除中」再删：中途断了，下次接着删，不当成完整配置放回
                 let deleting = TempProfiles.stagedName(name, prefix: TempProfiles.deletingPrefix)
                 guard TempProfiles.move(dirs.stage, m.staged, dirs.stage, deleting) else { putBack(m.staged, name); continue }
-                if TempProfiles.removeTree(at: dirs.stage, deleting, expect: m.id) {
+                if TempProfiles.removeTree(at: dirs.stage, deleting, expect: m.id, hook: beforeRemovingTempItem) {
                     meter.confirm(measurement)
                     bytes += measurement.bytes
                     deleted += 1

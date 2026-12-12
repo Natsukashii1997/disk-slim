@@ -117,14 +117,30 @@ public enum TempProfiles {
         return nil
     }
 
+    /// 按目录句柄列出里面的名字（不含 . 和 ..）；读不全时只返回读到的，调用方逐个再核
+    static func names(in fd: Int32) -> [String] {
+        let listing = dup(fd)
+        guard listing >= 0 else { return [] }
+        guard let dir = fdopendir(listing) else { close(listing); return [] }
+        defer { closedir(dir) }
+        rewinddir(dir)
+        var out: [String] = []
+        while let e = readdir(dir) {
+            let n = Int(e.pointee.d_namlen)
+            let name = withUnsafeBytes(of: e.pointee.d_name) { String(decoding: $0.prefix(n), as: UTF8.self) }
+            if name != "." && name != ".." { out.append(name) }
+        }
+        return out
+    }
+
     /// 目录句柄现在对应的路径（只用来测试里认是哪个目录）
     static func path(of fd: Int32) -> String? {
         var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         return fcntl(fd, F_GETPATH, &buf) == 0 ? String(cString: buf) : nil
     }
 
-    /// 只给测试用：逐项删之前调一下，好在这一刻把东西换掉
-    nonisolated(unsafe) static var beforeRemoving: ((_ dirFD: Int32, _ name: String) -> Void)?
+    /// 逐项删之前调一下（只给测试用，好在这一刻把东西换掉）：目录句柄、要删的名字
+    typealias RemovalHook = (_ dirFD: Int32, _ name: String) -> Void
 
     /// 只读打开一个目录，最后一层是链接就失败
     static func openDir(_ path: String) -> Int32 { open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
@@ -155,30 +171,30 @@ public enum TempProfiles {
 
     /// 删掉 parentFD 下名叫 name 的目录。先打开它，确认就是核对过的那一个（设备号 + 节点号）、还是配置目录的样子，
     /// 再按句柄往下删，不跟链接走。名字中途被换掉：打开的不是它就不删；最后删空目录前再认一次名字对应的还是它
-    static func removeTree(at parentFD: Int32, _ name: String, expect: Identity) -> Bool {
+    static func removeTree(at parentFD: Int32, _ name: String, expect: Identity, hook: RemovalHook? = nil) -> Bool {
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         guard identity(fd: fd) == expect, looksLikeProfile(fd: fd) else { close(fd); return false }
-        let ok = removeContents(fd, dev: expect.dev)
+        let ok = removeContents(fd, dev: expect.dev, hook: hook)
         close(fd)
         return ok && identity(at: parentFD, name) == expect && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
     }
 
     /// 删掉暂存目录里上次删到一半的。只认目录本身、和暂存目录在同一个卷上的
-    static func removeLeftover(at parentFD: Int32, _ name: String) -> Bool {
+    static func removeLeftover(at parentFD: Int32, _ name: String, hook: RemovalHook? = nil) -> Bool {
         var parent = stat()
         guard fstat(parentFD, &parent) == 0 else { return false }
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         guard let id = identity(fd: fd), id.dev == parent.st_dev else { close(fd); return false }
-        let ok = removeContents(fd, dev: id.dev)
+        let ok = removeContents(fd, dev: id.dev, hook: hook)
         close(fd)
         return ok && identity(at: parentFD, name) == id && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
     }
 
     /// 删掉目录句柄 fd 里的全部内容。每一项按读目录时记下的节点号认：删之前对不上（被换过）、
     /// 不在同一个卷上的不碰；子目录按句柄打开、不跟链接，打开后再认一次。读目录中途出错，这一层一项都不删
-    private static func removeContents(_ fd: Int32, dev: Int32) -> Bool {
+    private static func removeContents(_ fd: Int32, dev: Int32, hook: RemovalHook?) -> Bool {
         var st = stat()
         if fstat(fd, &st) == 0, st.st_mode & S_IRWXU != S_IRWXU { fchmod(fd, (st.st_mode & 0o7777) | S_IRWXU) }
         let listing = dup(fd)
@@ -200,7 +216,7 @@ public enum TempProfiles {
         var ok = true
         for entry in entries {
             let name = entry.name
-            beforeRemoving?(fd, String(cString: name))
+            hook?(fd, String(cString: name))
             var item = stat()
             guard fstatat(fd, name, &item, AT_SYMLINK_NOFOLLOW) == 0, item.st_ino == entry.ino, item.st_dev == dev else { ok = false; continue }
             if (item.st_mode & S_IFMT) != S_IFDIR {
@@ -212,7 +228,7 @@ public enum TempProfiles {
             guard sub >= 0 else { ok = false; continue }
             var opened = stat()
             guard fstat(sub, &opened) == 0, opened.st_ino == entry.ino, opened.st_dev == dev else { close(sub); ok = false; continue }
-            let inner = removeContents(sub, dev: dev)
+            let inner = removeContents(sub, dev: dev, hook: hook)
             close(sub)
             if !inner || identity(at: fd, String(cString: name)) != Identity(dev: dev, ino: entry.ino) || unlinkat(fd, name, AT_REMOVEDIR) != 0 { ok = false }
         }

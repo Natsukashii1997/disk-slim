@@ -108,7 +108,7 @@ case "clean":
     let execute = args.contains("--yes")
     if picked.isEmpty {
         // 没有要清的项也收一下上次断在暂存目录里的（只在执行时，预览不写）
-        if execute { cleaner.tidyStaging() }
+        if execute, let note = cleaner.tidyStaging() { print(note) }
         print("没有默认勾选的项，不需要清理。")
         break
     }

@@ -374,7 +374,7 @@ final class Store: ObservableObject {
         guard !picks.isEmpty else {
             // 没有要清的项也收一下上次断在暂存目录里的
             let cleaner = cleaner
-            Task.detached { cleaner.tidyStaging() }
+            Task.detached { _ = cleaner.tidyStaging() }
             return
         }
         working = true
