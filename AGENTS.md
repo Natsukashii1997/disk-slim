@@ -25,8 +25,8 @@ macOS 小工具（2026-11-19 起不在菜单栏显示，入口是驿窗侧栏的
 
 ```sh
 node --test tests/*.test.mjs     # 交接格式 + 通用规则（含自测）
-node scripts/check-rules.mjs     # 只跑通用规则检查
-git config core.hooksPath scripts/hooks   # 装提交、推送前的必经检查（每个克隆、每台电脑各一次；不用 --no-verify 绕过）
+node ~/Documents/ChatGPT/个人/work/agent-kit/git-hooks/check-rules.mjs   # 只跑通用规则检查
+git config core.hooksPath scripts/hooks   # 装提交、推送前的必经检查（每个克隆、每台电脑各一次；不用 --no-verify 绕过）；钩子只转发到 agent-kit 共用实现，本机先在 agent-kit 跑 node tools/install.mjs --apply，本仓库设置在 scripts/hooks.json
 ```
 
 ```sh
