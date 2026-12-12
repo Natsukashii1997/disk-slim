@@ -258,3 +258,25 @@ import Testing
         #expect(ok == 64)
     }
 }
+
+/// issue #38：清理前后用同一个 URL 读可用空间，第二次读到的是缓存在 URL 上的旧值，操作记录里前后两个数一字节不差。
+/// 读真实磁盘：同一个 URL 先读一次，写入 256 MB 后再读，两次必须不同（期间别的程序写盘只会让差值更大，恰好抵消 256 MB 的概率可以忽略）。
+@Suite struct FreshDiskStatusTests {
+    @Test func 同一个URL写盘后再读_可用空间要变() throws {
+        let t = TempDir()
+        let dir = t.url
+        let before = try #require(diskStatus(of: dir)).availableBytes
+        let file = dir.appendingPathComponent("blob.bin")
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let h = try FileHandle(forWritingTo: file)
+        var chunk = Data(count: 32 << 20)
+        for _ in 0..<8 {
+            chunk.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, $0.count) }
+            try h.write(contentsOf: chunk)
+        }
+        try h.synchronize()
+        try h.close()
+        let after = try #require(diskStatus(of: dir)).availableBytes
+        #expect(after != before, "写入 256 MB 后读到的可用空间和写入前一样（\(before)），读的是缓存")
+    }
+}
