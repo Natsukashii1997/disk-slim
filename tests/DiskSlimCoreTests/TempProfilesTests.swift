@@ -326,6 +326,8 @@ import Testing
             try! FileManager.default.moveItem(at: stage, to: self.t.url.appendingPathComponent("stage-aside"))
             try! FileManager.default.createDirectory(at: elsewhere.appendingPathComponent(name), withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: elsewhere.appendingPathComponent(name + "/precious.txt").path, contents: Data("x".utf8))
+            // 链接那头的看着也是好久没动的：只能靠认出暂存目录被换了，才不按那头查的结果删自己那份
+            for p in [name + "/precious.txt", name] { self.t.setModified(elsewhere.appendingPathComponent(p), daysAgo(5)) }
             try! FileManager.default.createSymbolicLink(at: stage, withDestinationURL: elsewhere)
             return "COMMAND\nlogin\n"
         }

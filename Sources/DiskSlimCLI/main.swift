@@ -15,22 +15,17 @@ let usage = """
   --home <目录>  --work <目录>   换一个主目录 / 项目目录（自测用的沙盒）
 """
 
-var args = Array(CommandLine.arguments.dropFirst())
-
-func option(_ name: String) -> URL? {
-    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
-    let value = args[i + 1]
-    args.removeSubrange(i...(i + 1))
-    return URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
-}
-
-let sandboxHome = option("--home")
-let workRoot = option("--work")
-// 只换项目目录、不换主目录时，下载文件夹和清理命令还是真实电脑上的：不允许这样半个沙盒
-if workRoot != nil && sandboxHome == nil {
-    FileHandle.standardError.write(Data("--work 要和 --home 一起用（只给 --work 时，下载文件夹和清理命令仍然作用在真实电脑上）\n".utf8))
+let options: CommandLineOptions
+switch CommandLineOptions.parse(Array(CommandLine.arguments.dropFirst())) {
+case .success(let o): options = o
+case .failure(let f):
+    // 写错的选项不当成没给：没给 --home 就会作用在真实电脑上
+    FileHandle.standardError.write(Data("\(f.message)\n\n\(usage)\n".utf8))
     exit(2)
 }
+let args = options.rest
+let sandboxHome = options.home
+let workRoot = options.work
 let home = sandboxHome ?? FileManager.default.homeDirectoryForCurrentUser
 let scan = Scan(home: home, workRoot: workRoot, isolated: sandboxHome != nil)
 // 指定了 --home 就是沙盒自测：不运行清理命令，它们会作用在真实电脑上

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - 废纸篓
@@ -217,6 +218,7 @@ public struct Cleaner {
             let mtime = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate] as? Date) ?? now
             if now.timeIntervalSince(mtime) >= 3600 { try? removeEvenReadOnly(u) }
         }
+        recoverTempProfiles(now: now)
     }
 
     private func clean(_ f: Finding, processes: String?, meter: SizeMeter) -> ItemResult {
@@ -347,77 +349,114 @@ public struct Cleaner {
         return done == 0 ? result(.skipped, "已经不在了，或又在用了", 0) : result(.done, "已删除 \(done) 份子任务记录（不能撤销）", freed)
     }
 
+    /// 临时配置目录专用的暂存目录，按临时目录分开（沙盒和真机的不混）。名字不是 UUID，通用补删不进来
+    func tempStaging(_ root: URL) -> URL {
+        let tag = SHA256.hash(data: Data(root.path.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        return staging.appendingPathComponent("临时配置-" + tag)
+    }
+
+    /// 打开临时目录和它的暂存目录，之后挪、删都按这两个句柄来：路径中途被换成链接也找不偏
+    private func openTempDirs(_ root: URL, create: Bool) -> (root: Int32, stage: Int32, stageURL: URL)? {
+        let stage = tempStaging(root)
+        guard stagingUsable else { return nil }
+        if create {
+            guard (try? FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)) != nil, stagingUsable else { return nil }
+        }
+        let r = TempProfiles.openDir(root.path)
+        guard r >= 0 else { return nil }
+        // 临时目录是 realpath 过的，路径上没有链接；再核一次手里打开的就是它
+        guard TempProfiles.realPath(root.path) == root.path, TempProfiles.identity(fd: r) == TempProfiles.identity(root) else { close(r); return nil }
+        let s = TempProfiles.openDir(stage.path)
+        guard s >= 0 else { close(r); return nil }
+        return (r, s, stage)
+    }
+
+    /// 上次清理挪进暂存目录、没核对完就断了的（被强退、断电），放一小时以上的放回原处；原处已经有同名的就留着，下次再试。这里从不删
+    func recoverTempProfiles(now: Date) {
+        guard let root = safety.tempRoot, let dirs = openTempDirs(root, create: false) else { return }
+        defer { close(dirs.root); close(dirs.stage) }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dirs.stageURL.path)) ?? [] {
+            guard let orig = TempProfiles.stagedOriginal(name) else { continue }
+            var st = stat()
+            // 改名会刷新状态改变时间：按它算放进来多久，别的清理可能正在核对刚放进来的
+            guard fstatat(dirs.stage, name, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFDIR,
+                  now.timeIntervalSince1970 - Double(st.st_ctimespec.tv_sec) >= 3600 else { continue }
+            _ = TempProfiles.move(dirs.stage, name, dirs.root, orig)
+        }
+    }
+
     /// 临时目录里测试浏览器的配置目录（issue #45）。检查和删除之间目录可能被换掉、浏览器可能又用上，所以：
-    /// 1. 每个目录动手前现查名字、形状、锁、修改时间，记下它是哪一个（设备号 + 节点号），改名挪进暂存目录；
-    ///    挪过去的不是刚才那个、或不再是配置目录的样子，放回原处不删。
-    /// 2. 全部挪完后再查一次进程表和打开的文件：有浏览器开着它、有程序打开着里面的文件、锁里的进程还活着、查不到的，放回原处。
-    ///    浏览器打开着的文件跟着目录走，挪走后照样查得到；放不回（原处又有了同名的）的留在暂存目录、改个名字不让补删删掉，报失败。
-    /// 3. 剩下的才删。
+    /// 1. 每个目录动手前现查名字、形状、锁、修改时间，记下它是哪一个（设备号 + 节点号），排他改名挪进暂存目录，
+    ///    名字叫「核对中-原名-UUID」：通用补删不认，中途断了下次清理放回原处。挪过去的不是刚才那个、或不再是配置目录的样子，放回原处。
+    /// 2. 全部挪完后再查一次进程表和打开的文件：有浏览器开着它、有程序打开着里面的文件、锁里的进程还活着、
+    ///    里面又被写过、暂存目录被换掉了、查不到的，放回原处。浏览器打开着的文件跟着目录走，挪走后照样查得到。
+    ///    放不回（原处又有了同名的）的留在暂存目录，下次清理再试着放回；暂存的已经不是核对过的那个，不碰。
+    /// 3. 剩下的按句柄删：打开时再认一次是不是核对过的那个。
     private func cleanTempProfiles(_ urls: [URL], meter: SizeMeter, result: (Outcome, String, Int64) -> ItemResult) -> ItemResult {
         let fm = FileManager.default
         guard let root = safety.tempRoot else { return result(.skipped, "认不准临时目录在哪，这次不删", 0) }
         let existing = urls.filter { fm.fileExists(atPath: $0.path) }
         if existing.isEmpty { return result(.skipped, "已经不在了", 0) }
-        guard stagingUsable, (try? fm.createDirectory(at: staging, withIntermediateDirectories: true)) != nil, stagingUsable else {
-            return result(.skipped, "暂存目录用不了，这次不删", 0)
-        }
+        guard let dirs = openTempDirs(root, create: true) else { return result(.skipped, "暂存目录用不了，这次不删", 0) }
+        defer { close(dirs.root); close(dirs.stage) }
         guard let before = TempProfiles.processes(runner) else { return result(.skipped, "查不到有没有浏览器在用，这次不删", 0) }
-        var moved: [(orig: URL, staged: URL)] = [], kept = 0, stuck: [String] = []
+        var moved: [(orig: URL, staged: String, id: TempProfiles.Identity)] = [], kept = 0, stuck: [String] = [], foreign = 0
 
-        /// 放回原处；原处已经有东西就留在暂存目录，改成补删不认的名字
-        func putBack(_ staged: URL, _ orig: URL) {
-            var st = stat()
-            if lstat(orig.path, &st) != 0, errno == ENOENT, rename(staged.path, orig.path) == 0 { kept += 1; return }
-            let parked = staging.appendingPathComponent("放不回-" + orig.lastPathComponent + "-" + UUID().uuidString)
-            _ = rename(staged.path, parked.path)
-            stuck.append(orig.lastPathComponent)
+        /// 放回原处；放不回就留着「核对中-」的名字，下次清理再试
+        func putBack(_ staged: String, _ name: String) {
+            if TempProfiles.move(dirs.stage, staged, dirs.root, name) { kept += 1 } else { stuck.append(name) }
         }
 
         for u in existing {
+            let name = u.lastPathComponent
             // 动手前现查：open 传空表，打开的文件放到挪走之后一起查（一次 lsof 要一两秒，四百个目录逐个查太慢）
             guard TempProfiles.allows(u.path, root: root), let id = TempProfiles.identity(u),
                   TempProfiles.blockers(u, processes: before, open: [], now: Date()).isEmpty else { kept += 1; continue }
-            let staged = staging.appendingPathComponent(UUID().uuidString)
-            guard rename(u.path, staged.path) == 0 else { kept += 1; continue }
-            if TempProfiles.identity(staged) != id || !TempProfiles.looksLikeProfile(staged) {
-                putBack(staged, u)
-                continue
-            }
-            moved.append((u, staged))
-        }
-        if moved.isEmpty {
-            return stuck.isEmpty ? result(.skipped, "都还在用，或扫描后情况变了，这次不删", 0)
-                                 : result(.failed, "挪走后发现不对、又放不回原处：\(stuck.joined(separator: "、"))（在 \(staging.path)）", 0)
+            let staged = TempProfiles.stagedName(name)
+            guard TempProfiles.move(dirs.root, name, dirs.stage, staged) else { kept += 1; continue }
+            guard TempProfiles.identity(at: dirs.stage, staged) == id,
+                  TempProfiles.looksLikeProfile(dirs.stageURL.appendingPathComponent(staged)) else { putBack(staged, name); continue }
+            moved.append((u, staged, id))
         }
 
-        let processes = TempProfiles.processes(runner), open = TempProfiles.openFiles(runner)
-        var bytes: Int64 = 0, failed: [String] = []
-        for m in moved {
-            // 按真实路径比：lsof 报的是 /private/var/…，暂存目录的写法可能带链接（G-38）
-            let real = URL(fileURLWithPath: TempProfiles.realPath(m.staged.path) ?? m.staged.path)
-            let busy = TempProfiles.blockers(real, processes: processes, open: open, now: Date(), name: m.orig.lastPathComponent)
-                .filter { $0 != "1 天内用过" } // 挪进暂存目录会刷新目录自己的修改时间；里面的文件挪前已经查过
-            let openAtOld = open.map { o in o.contains { $0 == m.orig.path || $0.hasPrefix(m.orig.path + "/") } } ?? true
-            if !busy.isEmpty || openAtOld {
-                putBack(m.staged, m.orig)
-                continue
-            }
-            let measurement = meter.measure(m.staged)
-            do {
-                try removeEvenReadOnly(m.staged)
-                meter.confirm(measurement)
-                bytes += measurement.bytes
-            } catch {
-                failed.append(m.orig.lastPathComponent)
+        var bytes: Int64 = 0, deleted = 0, failed = 0
+        if !moved.isEmpty {
+            let processes = TempProfiles.processes(runner), open = TempProfiles.openFiles(runner)
+            // 暂存目录这期间被换掉（挪走、换成链接）：路径上查到的不是手里这个，查的结果不作数，全部放回
+            let stageIntact = stagingUsable && TempProfiles.identity(dirs.stageURL) == TempProfiles.identity(fd: dirs.stage)
+            for m in moved {
+                let name = m.orig.lastPathComponent
+                // 暂存的已经不是核对过的那个：不是我们放的，不挪不删
+                guard TempProfiles.identity(at: dirs.stage, m.staged) == m.id else { foreign += 1; continue }
+                let path = dirs.stageURL.appendingPathComponent(m.staged)
+                // 按真实路径比：lsof 报的是 /private/var/…，暂存目录的写法可能带链接（G-38）
+                let real = URL(fileURLWithPath: TempProfiles.realPath(path.path) ?? path.path)
+                let busy = !stageIntact
+                    || !TempProfiles.blockers(real, processes: processes, open: open, now: Date(), name: name).isEmpty
+                    || open.map { o in o.contains { $0 == m.orig.path || $0.hasPrefix(m.orig.path + "/") } } ?? true
+                if busy { putBack(m.staged, name); continue }
+                let measurement = meter.measure(path)
+                if TempProfiles.removeTree(at: dirs.stage, m.staged, expect: m.id) {
+                    meter.confirm(measurement)
+                    bytes += measurement.bytes
+                    deleted += 1
+                } else {
+                    failed += 1
+                }
             }
         }
         var notes: [String] = []
         if kept > 0 { notes.append("\(kept) 个还在用或情况变了，没删") }
-        if !stuck.isEmpty { notes.append("\(stuck.count) 个挪走后发现不对、又放不回原处，在 \(staging.path)") }
-        if !failed.isEmpty { notes.append("\(failed.count) 个没删完，下次清理时补删") }
+        if !stuck.isEmpty { notes.append("\(stuck.count) 个放不回原处（原处又有了同名的），留在 \(dirs.stageURL.path)，下次清理再试着放回") }
+        if foreign > 0 { notes.append("\(foreign) 个在暂存目录里被换成了别的，没碰，在 \(dirs.stageURL.path)") }
+        if failed > 0 { notes.append("\(failed) 个没删完，下次清理时放回原处") }
+        let problems = !stuck.isEmpty || foreign > 0 || failed > 0
+        if deleted == 0 {
+            return problems ? result(.failed, "一个也没删：" + notes.joined(separator: "；"), 0)
+                            : result(.skipped, "都还在用，或扫描后情况变了，这次不删", 0)
+        }
         let note = notes.isEmpty ? "" : "，" + notes.joined(separator: "；")
-        if !stuck.isEmpty || !failed.isEmpty { return result(.failed, "删了一部分（可再生，不能撤销）" + note, bytes) }
-        if bytes == 0 && kept > 0 { return result(.skipped, "都还在用，或扫描后情况变了，这次不删", 0) }
+        if problems { return result(.failed, "删了 \(deleted) 个（可再生，不能撤销）" + note, bytes) }
         return result(.done, "已删除（可再生，不能撤销）" + note, bytes)
     }
 

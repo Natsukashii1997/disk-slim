@@ -94,13 +94,97 @@ public enum TempProfiles {
         return Identity(dev: st.st_dev, ino: st.st_ino)
     }
 
+    // MARK: 按目录句柄挪和删（第 2 轮审查）
+
+    /// 清理器挪进暂存目录、还没核对完的名字：「核对中-原名-UUID」。补删只认纯 UUID 的名字，不会删它；下次清理时放回原处
+    static let checkingPrefix = "核对中-"
+    static func stagedName(_ name: String) -> String { checkingPrefix + name + "-" + UUID().uuidString }
+    /// 暂存名里的原名；不是这个格式、原名不像配置目录的都是 nil
+    static func stagedOriginal(_ staged: String) -> String? {
+        guard staged.hasPrefix(checkingPrefix), staged.count > checkingPrefix.count + 37 else { return nil }
+        let body = staged.dropFirst(checkingPrefix.count)
+        let tail = body.suffix(37), name = String(body.dropLast(37))
+        guard tail.first == "-", UUID(uuidString: String(tail.dropFirst())) != nil, nameMatches(name) else { return nil }
+        return name
+    }
+
+    /// 只读打开一个目录，最后一层是链接就失败
+    static func openDir(_ path: String) -> Int32 { open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
+
+    /// 排他改名：目标已经在（哪怕是空目录）就失败，不顶掉别人的东西。两边都按目录句柄找，路径中途被换成链接也找不偏
+    static func move(_ fromFD: Int32, _ from: String, _ toFD: Int32, _ to: String) -> Bool {
+        renameatx_np(fromFD, from, toFD, to, UInt32(RENAME_EXCL)) == 0
+    }
+
+    static func identity(fd: Int32) -> Identity? {
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return Identity(dev: st.st_dev, ino: st.st_ino)
+    }
+
+    static func identity(at fd: Int32, _ name: String) -> Identity? {
+        var st = stat()
+        guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return Identity(dev: st.st_dev, ino: st.st_ino)
+    }
+
+    /// 和 `looksLikeProfile(_:)` 一样，按目录句柄看
+    static func looksLikeProfile(fd: Int32) -> Bool {
+        var st = stat()
+        guard fstatat(fd, "Local State", &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        return fstatat(fd, "Default", &st, AT_SYMLINK_NOFOLLOW) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    /// 删掉 parentFD 下名叫 name 的目录。先打开它，确认就是核对过的那一个（设备号 + 节点号）、还是配置目录的样子，
+    /// 再按句柄往下删，不跟链接走。名字中途被换掉：打开的不是它就不删；换进来的非空目录最后一步删不掉
+    static func removeTree(at parentFD: Int32, _ name: String, expect: Identity) -> Bool {
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        guard identity(fd: fd) == expect, looksLikeProfile(fd: fd) else { close(fd); return false }
+        let ok = removeContents(fd)
+        close(fd)
+        return ok && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
+    }
+
+    /// 删掉目录句柄 fd 里的全部内容。只读的目录先给自己加上读写权限；子目录按句柄打开、不跟链接
+    private static func removeContents(_ fd: Int32) -> Bool {
+        var st = stat()
+        if fstat(fd, &st) == 0, st.st_mode & S_IRWXU != S_IRWXU { fchmod(fd, (st.st_mode & 0o7777) | S_IRWXU) }
+        let listing = dup(fd)
+        guard listing >= 0 else { return false }
+        guard let dir = fdopendir(listing) else { close(listing); return false }
+        var names: [[CChar]] = []
+        while let e = readdir(dir) {
+            let n = Int(e.pointee.d_namlen)
+            var name = withUnsafeBytes(of: e.pointee.d_name) { Array($0.prefix(n)).map { CChar(bitPattern: $0) } }
+            if name == [46] || name == [46, 46] { continue }
+            name.append(0)
+            names.append(name)
+        }
+        closedir(dir)
+        var ok = true
+        for name in names {
+            if unlinkat(fd, name, 0) == 0 { continue }
+            var sub = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if sub < 0 && errno == EACCES {
+                fchmodat(fd, name, S_IRWXU, AT_SYMLINK_NOFOLLOW)
+                sub = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            guard sub >= 0 else { ok = false; continue }
+            let inner = removeContents(sub)
+            close(sub)
+            if !inner || unlinkat(fd, name, AT_REMOVEDIR) != 0 { ok = false }
+        }
+        return ok
+    }
+
     // MARK: 在不在用
 
-    /// 进程表（`ps -axo command`）。失败、空的、只有表头的都算查不到
+    /// 进程表（`ps -axo command`）。失败、空的、只有表头的、最后一行没收尾（可能被截断）的都算查不到
     static func processes(_ runner: CommandRunner) -> String? {
         let r = runner.run(["ps", "-axo", "command"], cwd: nil)
         let lines = r.output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return r.status == 0 && lines.contains(where: { $0 != "COMMAND" }) ? r.output : nil
+        return r.status == 0 && r.output.hasSuffix("\n") && lines.contains(where: { $0 != "COMMAND" }) ? r.output : nil
     }
 
     /// 打开着的文件。和 `OpenFiles.list` 一样，另外输出没以换行结尾的（最后一条可能被截断）也算查不到
@@ -117,7 +201,11 @@ public enum TempProfiles {
         var st = stat()
         if lstat(path, &st) != 0 { return errno == ENOENT ? .none : .unknown }
         guard (st.st_mode & S_IFMT) == S_IFLNK, let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: path),
-              let dash = dest.lastIndex(of: "-"), let pid = Int32(dest[dest.index(after: dash)...]), pid > 0 else { return .unknown }
+              let dash = dest.lastIndex(of: "-") else { return .unknown }
+        // 主机名不空、不带路径；进程号是纯数字。别的写法看不懂，当在用
+        let host = dest[..<dash], digits = dest[dest.index(after: dash)...]
+        guard !host.isEmpty, !host.contains("/"), (1...10).contains(digits.count),
+              digits.allSatisfy({ $0.isASCII && $0.isNumber }), let pid = Int32(digits), pid > 0 else { return .unknown }
         return .pid(pid)
     }
 
