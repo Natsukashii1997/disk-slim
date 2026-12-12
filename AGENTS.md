@@ -85,7 +85,7 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
   - 只展示，任何路径都删不了：Claude 对话记录 `~/.claude/projects`；Codex 对话记录 `~/.codex/sessions`、`~/.codex/archived_sessions`（派出来的子任务除外，见下一条）。
   - 需确认：Codex 子任务记录（`CodexSubtasks.swift`）：只读查询 `~/.codex/state_*.sqlite` 认出来，用户点了确认后调用 `codex delete`，不读对话内容。
   - 需确认：Codex 备份 `~/.codex/recovery`（勾选后逐份移到废纸篓）；Cowork 虚拟机 `~/Library/Application Support/Claude/vm_bundles`（本应用不清，只提示去 Claude 设置 › 存储里处理）。
-  - 可清理：各项目 `.claude/worktrees/*/target`（Claude 会话 worktree 里的 Rust 构建产物）。
+  - 可清理：各项目 `.claude/worktrees/*/target`（Claude 会话 worktree 里的 Rust 构建产物）；多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（`BuildScanner.swift`，issue #42）。
   - 内存（第 11 批，定义在 `Memory.swift`、`MemoryPlan.swift`）：Claude 桌面版的 Claude Code 会话进程（`…/claude-code/…/MacOS/claude`）连同插件进程，只统计内存和 CPU 时间，不读对话内容、命令行参数和环境变量；用户在「要你说一句」点「收掉」时给闲着 12 小时以上的会话进程发 SIGTERM，下次发消息桌面版自动续上。
 - 对外开放：无 AI 接口（没有 MCP）。`~/Library/Application Support/disk-slim/status.json` 和 `diskslim://panel/toggle` 链接只给驿窗挂件读状态、开面板，不是给 AI 的接口。
 - 第一次加 AI 功能时，按全局规则 P-13（`~/.claude/CLAUDE.md` 第 14 节「应用里的 AI 接入写进设置」）补设置栏，并改写本节。

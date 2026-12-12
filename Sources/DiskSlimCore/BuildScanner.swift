@@ -2,6 +2,8 @@ import Foundation
 
 /// worktree `target/` 以外的编译产物（issue #31）：项目主目录的 `target/`、`.build/`，worktree 里的 `.build/`，
 /// 以及 `~/Sandbox` 往下两层里的。2026-12-10 驿窗主目录的 `target/` 有 22 GB，静置十天，扫描一句没提。
+/// 还有多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（cargo 的 `build.build-dir`，issue #42）：
+/// 它不叫 `target`、旁边没有清单文件、不在 git 仓库里，命令行里也看不到它，所以另一套判断，见 `sharedBlockers`。
 ///
 /// 只删编译产物这一个目录，代码和没提交的改动都不碰。三条都满足才算：
 /// - 是编译产物：有对应的清单文件（`Cargo.toml` / `Package.swift`），目录里有工具写的 `CACHEDIR.TAG`，并且 git 没有跟踪它；
@@ -44,6 +46,18 @@ public struct BuildScanner {
 
     static func sandbox(_ home: URL) -> URL { home.appendingPathComponent("Sandbox") }
 
+    /// 共用编译中间产物放在这里，一个名字一个目录（issue #42）
+    static func sharedRoot(_ home: URL) -> URL { home.appendingPathComponent(".cargo/build") }
+
+    /// 看形状认共用目录：`…/.cargo/build/<名字>`。位置是不是在这个用户的主目录下由 `allows` 管
+    static func isShared(_ dir: URL) -> Bool {
+        let c = dir.standardizedFileURL.pathComponents
+        return c.count >= 3 && c[c.count - 2] == "build" && c[c.count - 3] == ".cargo" && !c[c.count - 1].hasPrefix(".")
+    }
+
+    /// 用共用目录的编译程序。命令行里没有这个目录的路径，只能看有没有它们在跑
+    static let sharedCompilers = ["cargo", "rustc", "clippy-driver"]
+
     public func scan() -> [Finding] {
         let candidates = self.candidates()
         if candidates.isEmpty { return [] }
@@ -57,13 +71,15 @@ public struct BuildScanner {
             if processes.status != 0 || processes.output.isEmpty { reasons.append("查不到有没有在编译") }
             let last = WorktreeScanner.lastBuilt(dir)
             let built = last.map(BeijingTime.monthDay) ?? "日期不明"
+            let shared = Self.isShared(dir)
             if !reasons.isEmpty {
                 return Finding(area: .hidden, category: Category.blockedProjectBuild, title: label, detail: reasons.joined(separator: "；"),
                                paths: [dir.path], bytes: bytes, risk: .safe, suggested: false, cleanup: .none)
             }
             let idle = last.map { now.timeIntervalSince($0) >= Self.idleSeconds } ?? false
             return Finding(area: .hidden, category: idle ? Category.idleProjectBuild : Category.recentProjectBuild, title: label,
-                           detail: "最后编译 \(built)，代码不动；下次编译会从头来，慢几分钟",
+                           detail: shared ? "各个工作目录共用，最后编译 \(built)；删了每个工作目录下次编译都从头来，慢几分钟"
+                                          : "最后编译 \(built)，代码不动；下次编译会从头来，慢几分钟",
                            paths: [dir.path], bytes: bytes, risk: idle ? .safe : .confirm, suggested: true, cleanup: .remove)
         }
     }
@@ -94,6 +110,14 @@ public struct BuildScanner {
                 add(sub, "Sandbox · \(top.lastPathComponent)/\(sub.lastPathComponent)", under: home)
             }
         }
+        // 共用中间产物：只看这一层，隐藏的名字不看（`subdirs` 已跳过）
+        let shared = Self.sharedRoot(home)
+        // 路径从主目录拼出来：列目录给的写法可能被系统改过（临时目录 /var → /private/var），安全门和复核按主目录认
+        for dir in Self.subdirs(shared).map({ shared.appendingPathComponent($0.lastPathComponent) }) where !hasSymlink(dir.path, under: home) {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            list.append(("\(dir.lastPathComponent) · 共用编译中间产物", dir))
+        }
         return list
     }
 
@@ -104,6 +128,7 @@ public struct BuildScanner {
 
     /// 不能删的原因，空表示能删。扫描时和执行前复核都用
     static func blockers(_ dir: URL, runner: CommandRunner, openPaths: [String]?, processes: String, now: Date) -> [String] {
+        if isShared(dir) { return sharedBlockers(dir, openPaths: openPaths, processes: processes, now: now) }
         guard let tool = tools.first(where: { $0.dir == dir.lastPathComponent }) else { return ["不认识的目录"] }
         let base = dir.deletingLastPathComponent()
         var reasons: [String] = []
@@ -128,6 +153,20 @@ public struct BuildScanner {
         return reasons
     }
 
+    /// 共用目录不能删的原因。哪个工作目录在编译都会写进来，命令行里又看不到它的路径：
+    /// 只要有 cargo / rustc 在跑就当在编译；测试程序就在里面运行，打开着也算在用
+    static func sharedBlockers(_ dir: URL, openPaths: [String]?, processes: String, now: Date) -> [String] {
+        var reasons: [String] = []
+        if !looksLikeBuild(dir) { reasons.append("看不出是编译产物") }
+        guard let open = openPaths else { return reasons + [WorktreeScanner.unknownUse] }
+        let compiling = processes.split(separator: "\n").contains { line in sharedCompilers.contains { WorktreeScanner.runs(line, $0) } }
+        if WorktreeScanner.cargoBusy(dir) || compiling { reasons.append("正在编译") }
+        let prefixes = [dir.path, dir.resolvingSymlinksInPath().path]
+        if open.contains(where: { p in prefixes.contains { p == $0 || p.hasPrefix($0 + "/") } }) { reasons.append("有程序从里面运行") }
+        if WorktreeScanner.recentlyBuilt(dir, now: now) { reasons.append(WorktreeScanner.recentlyBuiltReason) }
+        return reasons
+    }
+
     private static func insideRepo(_ dir: URL) -> Bool {
         var u = dir.standardizedFileURL
         while u.path != "/" {
@@ -148,6 +187,8 @@ public struct BuildScanner {
 
     /// 旁边有清单文件，里面有编译工具写的 `CACHEDIR.TAG`（cargo 和 SwiftPM 都写）
     static func looksLikeBuild(_ dir: URL) -> Bool {
+        // 共用目录旁边没有清单文件，只认编译工具写的标记
+        if isShared(dir) { return FileManager.default.fileExists(atPath: dir.appendingPathComponent("CACHEDIR.TAG").path) }
         guard let tool = tools.first(where: { $0.dir == dir.lastPathComponent }) else { return false }
         return [dir.deletingLastPathComponent().appendingPathComponent(tool.manifest), dir.appendingPathComponent("CACHEDIR.TAG")]
             .allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
@@ -174,6 +215,7 @@ public struct BuildScanner {
         if let c = rest(sandbox(home)), (2...3).contains(c.count), let last = c.last {
             return names.contains(last) && c.dropLast().allSatisfy { !$0.hasPrefix(".") && !names.contains($0) }
         }
+        if let c = rest(sharedRoot(home)) { return c.count == 1 && !c[0].hasPrefix(".") }
         return false
     }
 }
