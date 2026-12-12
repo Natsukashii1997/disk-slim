@@ -168,11 +168,11 @@ public struct WorktreeScanner {
     public static func cargoBusy(_ target: URL) -> Bool { holdCargoLocks(target).map { release($0); return false } ?? true }
 
     /// 拿住所有 cargo 锁并返回文件描述符；有一个拿不到就全部放掉、返回 nil（删除时持有，cargo 这时会等，不会写进来）。
-    /// 列不出锁文件、列出来的锁打不开，也当拿不到：查不到就当在用（L-19，审查 #42 P1）
+    /// Rust 的 `target` 列不出锁文件、列出来的锁打不开，也当拿不到：查不到就当在用（L-19，审查 #42）
     public static func holdCargoLocks(_ target: URL) -> [Int32]? {
         guard let files = cargoLockFiles(target) else { return nil }
         var fds: [Int32] = []
-        let strict = target.lastPathComponent != ".build"
+        let strict = target.lastPathComponent == "target"
         for lock in files {
             let fd = open(lock.path, O_RDONLY)
             if fd < 0 { if strict { release(fds); return nil } else { continue } }
@@ -182,20 +182,11 @@ public struct WorktreeScanner {
         return fds
     }
 
-    /// cargo 的包缓存锁 `~/.cargo/.package-cache`：每次 cargo 启动解析依赖时要拿它。删共用目录的那一瞬间拿住它，
-    /// 这期间新启动的 cargo 停在门口，不会往要挪走的目录里写（审查 #42 第 2 轮 P1）。文件不在返回空；被占着返回 nil
-    public static func holdPackageCache(home: URL) -> [Int32]? {
-        let path = home.appendingPathComponent(".cargo/.package-cache").path
-        let fd = open(path, O_RDONLY | O_NOFOLLOW)
-        if fd < 0 { return errno == ENOENT ? [] : nil }
-        if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); return nil }
-        return [fd]
-    }
-
     public static func release(_ fds: [Int32]) { for fd in fds { flock(fd, LOCK_UN); close(fd) } }
 
     /// `target/*/.cargo*lock` 和 `target/*/*/.cargo*lock`（带三元组的目录）。Rust 的编译目录有一层列不出来返回 nil：不知道有没有锁。
-    /// Swift 的 `.build` 没有 cargo 锁，列不出照旧忽略（审查 #42 第 2 轮 P2：不可读的依赖目录不该让它一直显示正在编译）
+    /// 只对 Rust 的 `target` 这样严：Swift 的 `.build`、归档、应用缓存这些没有 cargo 锁，列不出照旧忽略
+    /// （审查 #42 第 2、3 轮 P2：不可读的子目录不该让它们一直显示正在编译，也不该挡住原有的「恢复权限再删」）
     static func cargoLockFiles(_ target: URL) -> [URL]? {
         let fm = FileManager.default
         var failed = false
@@ -217,7 +208,7 @@ public struct WorktreeScanner {
         // 目录本身不在了：没有锁，算拿得到（删除前另有「已经不在了」的判断）
         guard FileManager.default.fileExists(atPath: target.path) else { return [] }
         let found = subdirs(target).flatMap { d in locks(in: d) + subdirs(d).flatMap(locks) }
-        return failed && target.lastPathComponent != ".build" ? nil : found
+        return failed && target.lastPathComponent == "target" ? nil : found
     }
 
     /// 已落地的说明；没落地返回 nil。PR 合并（按分支名 + 提交认）或当前提交已在远端主分支里（认得出 squash 合并后检出的 main）

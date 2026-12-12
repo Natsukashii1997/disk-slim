@@ -96,7 +96,7 @@ public struct Scan {
             if safety.mustBeIdle(f), let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
             for dir in urls where BuildScanner.allows(dir.path, home: home, workRoot: workRoot) {
                 let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-                var reasons = BuildScanner.blockers(dir, home: home, runner: runner, openPaths: WorktreeScanner.openPaths(runner), processes: ps.output, now: now)
+                var reasons = BuildScanner.blockers(dir, runner: runner, openPaths: WorktreeScanner.openPaths(runner), processes: ps.output, now: now)
                 if ps.status != 0 || ps.output.isEmpty { reasons.append("查不到有没有在编译") }
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
             }
