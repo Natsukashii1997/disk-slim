@@ -19,13 +19,24 @@ import Testing
         return URL(fileURLWithPath: realpath(t.url.appendingPathComponent(d).path, nil).map { p in defer { free(p) }; return String(cString: p) }!)
     }
 
+    /// 在配置目录里放 Chrome 的 `SingletonLock`，再把目录的修改时间改回 `days` 天前（放链接会把它刷成现在）
+    func lock(_ dir: URL, pid: Int32, days: Double) {
+        let link = dir.appendingPathComponent("SingletonLock").path
+        try! FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "mac.local-\(pid)")
+        // 链接自己的时间也改回去（真机上它是浏览器启动那一刻建的）
+        let sec = Int(daysAgo(days).timeIntervalSince1970)
+        var times = [timeval(tv_sec: sec, tv_usec: 0), timeval(tv_sec: sec, tv_usec: 0)]
+        #expect(lutimes(link, &times) == 0)
+        t.setModified(dir, daysAgo(days))
+    }
+
     func scan(_ run: FakeRunner = FakeRunner()) -> [Finding] {
         TempProfileScanner(root: root, now: now, runner: run, minBytes: 0).scan()
     }
 
     @Test func 沙盒不碰真机的临时目录() {
         #expect(TempProfiles.root(home: t.url).path.hasSuffix("/tmp"))
-        #expect(!TempProfiles.root(home: t.url).path.hasPrefix(TempProfiles.systemRoot().path))
+        #expect(TempProfiles.root(home: t.url) != TempProfiles.systemRoot())
         let real = FileManager.default.homeDirectoryForCurrentUser
         #expect(TempProfiles.root(home: real) == TempProfiles.systemRoot())
         #expect(TempProfiles.systemRoot().path.hasPrefix("/private/var/folders/"), "按真实路径，不带 /var 这层链接")
@@ -51,8 +62,7 @@ import Testing
         profile("cdp-recent", days: 0.5)
         profile("cdp-byname", days: 5)
         let locked = profile("cdp-locked", days: 5)
-        try! FileManager.default.createSymbolicLink(atPath: locked.appendingPathComponent("SingletonLock").path,
-                                                    withDestinationPath: "mac.local-\(ProcessInfo.processInfo.processIdentifier)")
+        lock(locked, pid: ProcessInfo.processInfo.processIdentifier, days: 5)
         let open = profile("cdp-opened", days: 5)
         let ok = profile("cdp-idle01", days: 5)
         let run = FakeRunner()
@@ -66,8 +76,8 @@ import Testing
 
     @Test func 浏览器早就退了的锁不算在用() {
         let d = profile("cdp-deadlk", days: 5)
-        // 进程号 0 不会是活着的浏览器；锁的写法是「主机名-进程号」
-        try! FileManager.default.createSymbolicLink(atPath: d.appendingPathComponent("SingletonLock").path, withDestinationPath: "mac.local-999999")
+        // 锁的写法是「主机名-进程号」；这个进程号不存在
+        lock(d, pid: 999_999, days: 5)
         #expect(scan().first?.paths == [d.path])
     }
 
@@ -132,7 +142,8 @@ import Testing
     // MARK: 从扫描到清理
 
     @Test func 沙盒扫描再清理_只删可以删的() {
-        let a = profile("cdp-old001", days: 3), b = profile("cdp-old002", days: 4)
+        // 整次扫描只列 50 MB 以上的
+        let a = profile("cdp-old001", days: 3, bytes: 26 << 20), b = profile("cdp-old002", days: 4, bytes: 26 << 20)
         let keep = profile("cdp-new001", days: 0.2)
         let run = healthyRunner()
         let scan = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: run, memory: { nil })
@@ -145,7 +156,7 @@ import Testing
     }
 
     @Test func 扫描之后浏览器又用上了_这次不删() {
-        let a = profile("cdp-again1", days: 3)
+        let a = profile("cdp-again1", days: 3, bytes: 51 << 20)
         let run = healthyRunner()
         let scan = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: run, memory: { nil })
         let found = scan.run(now: now).findings.filter { $0.kind == .tempProfile }
@@ -158,7 +169,7 @@ import Testing
     }
 
     @Test func 扫描之后又写过_这次不删() {
-        let a = profile("cdp-touch1", days: 3)
+        let a = profile("cdp-touch1", days: 3, bytes: 51 << 20)
         let run = healthyRunner()
         let scan = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: run, memory: { nil })
         let found = scan.run(now: now).findings.filter { $0.kind == .tempProfile }

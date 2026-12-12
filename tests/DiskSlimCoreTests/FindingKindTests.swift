@@ -31,7 +31,7 @@ import Testing
             (Category.staleDownload, .staleDownload), (Category.recentBigDownload, .recentBigDownload),
             (Category.landedBuild, .worktreeBuild), (Category.activeBuild, .worktreeBuild), (Category.blockedBuild, .worktreeBuild),
             (Category.packageCache, .packageCache), (Category.testBrowser, .testBrowser), (Category.backup, .backup),
-            (Category.vm, .vm), (Category.records, .records), ("别的什么", .other),
+            (Category.vm, .vm), (Category.records, .records), (Category.tempProfile, .tempProfile), ("别的什么", .other),
         ]
         for (category, kind) in kinds { #expect(f(.hidden, category, "t").kind == kind, "\(category)") }
         // 已知位置表里的每一项都落在认识的类型里

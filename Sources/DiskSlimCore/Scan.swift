@@ -31,6 +31,7 @@ public struct Scan {
             + applyHistory(applyAvailability(KnownPlacesScanner(home: home, now: now, openFiles: { OpenFiles.list(runner) }).scan(), runner: runner),
                            history: OperationLog.standard(home: home).load(readOnly: true), now: now)
             + LeftoverScanner(home: home, now: now).scan()
+            + TempProfileScanner(root: TempProfiles.root(home: home), now: now, runner: runner).scan()
             + applyAvailability(CodexSubtasks.scan(home: home, runner: runner, now: now), runner: runner)
             + Self.swap(memory(), now: now),
             DecisionLog.standard(home: home).load(readOnly: true))
@@ -90,6 +91,16 @@ public struct Scan {
         if f.kind == .codexSubtasks {
             let ok = Set(CodexSubtasks.eligible(home: home, runner: runner, now: now).map(\.path))
             if !f.paths.allSatisfy(ok.contains) { return "扫描后情况变了，重新扫描后再清" }
+        }
+        // 临时目录里的浏览器配置：扫描后又被浏览器用上、又写过的不删（按现在的时间判，扫描结果最长可能是 1 小时前的）
+        if f.kind == .tempProfile {
+            let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
+            let processes = ps.status == 0 && !ps.output.isEmpty ? ps.output : nil
+            let open = OpenFiles.list(runner)
+            for dir in urls {
+                let reasons = TempProfiles.blockers(dir, processes: processes, open: open, now: now)
+                if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
+            }
         }
         // worktree 构建产物：执行前把「是 Rust 构建目录」「正在用」再判一遍（扫描和清理之间可能过了很久，自动清理用的结果最长 1 小时前）
         if f.cleanup == .remove {

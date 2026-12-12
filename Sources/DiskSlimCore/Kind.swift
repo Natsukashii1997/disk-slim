@@ -31,6 +31,8 @@ public enum Category {
     public static let oldCopies = "留底的旧安装包"
     public static let archive = "说好要删的归档"
     public static let codexSubtasks = "Codex 子任务记录"
+    /// 临时目录里截图、测试脚本留下的浏览器配置目录（issue #45）
+    public static let tempProfile = "测试浏览器留下的临时配置"
     public static let swap = "内存借走的硬盘"
     public static let bulk = "清单外的大目录"
 }
@@ -44,7 +46,7 @@ extension Finding {
         /// 项目主目录和 Sandbox 里的编译产物
         case projectBuild
         case packageCache, appCache, appLog, testBrowser, backup, vm, records
-        case oldCopies, archive, codexSubtasks, swap, bulk
+        case oldCopies, archive, codexSubtasks, swap, bulk, tempProfile
         case other
     }
 
@@ -64,6 +66,7 @@ extension Finding {
         case Category.codexSubtasks: .codexSubtasks
         case Category.swap: .swap
         case Category.bulk: .bulk
+        case Category.tempProfile: .tempProfile
         case Category.testBrowser: .testBrowser
         case Category.backup: .backup
         case Category.vm: .vm
