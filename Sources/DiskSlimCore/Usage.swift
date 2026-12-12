@@ -82,7 +82,8 @@ public struct UsageChange: Equatable {
 public enum Usage {
     /// 扫描认得的类别变多时加一：和旧版本写的记录比，只在一边有的位置不是涨了，是刚认出来。
     /// 2：issue #31 加了项目编译产物、应用缓存、旧安装包、归档、内存借走的硬盘
-    public static let version = 2
+    /// 3：issue #42 加了多个工作目录共用的编译中间产物（早就在，第一次列出那天不算一天涨了这么多）
+    public static let version = 3
 
     /// 没跟踪到的部分：已用空间的变化减去所有被跟踪位置的变化
     public static let untracked = "其他（没跟踪的地方）"

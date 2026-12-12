@@ -82,7 +82,7 @@ public struct BuildScanner {
             let bytes = sizeOf(dir)
             if bytes < minBytes { return nil }
             let built = WorktreeScanner.lastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
-            return Finding(area: .hidden, category: Category.blockedProjectBuild, title: "\(dir.lastPathComponent) · 共用编译中间产物",
+            return Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent) · 共用编译中间产物",
                            detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全",
                            paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)
         }
@@ -138,7 +138,14 @@ public struct BuildScanner {
                 add(sub, "Sandbox · \(top.lastPathComponent)/\(sub.lastPathComponent)", under: home)
             }
         }
-        return list
+        // 共用编译目录那一块整个不归这里：工作根设到 `~/.cargo` 时，`~/.cargo/build/target` 也会长得像项目编译产物（审查 #42 第 4 轮 P1）
+        return list.filter { !Self.underShared($0.1.path, home: home) }
+    }
+
+    /// 路径在 `~/.cargo/build` 里面（含它本身）
+    static func underShared(_ path: String, home: URL) -> Bool {
+        let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents, r = sharedRoot(home).standardizedFileURL.pathComponents
+        return p.count >= r.count && Array(p.prefix(r.count)) == r
     }
 
     private static func subdirs(_ dir: URL) -> [URL] {
@@ -210,6 +217,8 @@ public struct BuildScanner {
             let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents, r = root.standardizedFileURL.pathComponents
             return p.count > r.count && Array(p.prefix(r.count)) == r ? Array(p.dropFirst(r.count)) : nil
         }
+        // `~/.cargo/build` 里的一律不放行，不管工作根设在哪（审查 #42 第 4 轮 P1）
+        if underShared(path, home: home) { return false }
         let names = Set(tools.map(\.dir))
         if let c = rest(workRoot) {
             if c.count == 2 { return names.contains(c[1]) && !c[0].hasPrefix(".") }

@@ -51,6 +51,8 @@ public struct SafetyGuard {
             }
             return linked ? "路径中间有符号链接" : nil
         case .remove:
+            // 多个工作目录共用的编译中间产物只看不删；这块地方任何规则都不放行，不管工作根设在哪（issue #42、#44）
+            if f.paths.contains(where: { BuildScanner.underShared($0, home: home) }) { return "共用编译目录只看不删" }
             func isBuild(_ p: String) -> Bool {
                 BuildScanner.allows(p, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: p))
             }

@@ -118,32 +118,37 @@ import Testing
         #expect(found.count == 1 && found.first?.cleanup == Cleanup.none)
     }
 
-    // MARK: - 锁（审查提出：查不到当在用，L-19）
+    // MARK: - 第 4 轮审查（Codex，受审 467eeaa）
 
-    @Test func target的锁文件打不开_或者列不出来_都当在编译() {
-        t.file("work/p/Cargo.toml")
-        t.file("work/p/target/debug/.cargo-lock")
-        let target = t.url.appendingPathComponent("work/p/target")
-        let lock = target.appendingPathComponent("debug/.cargo-lock").path
-        #expect(!WorktreeScanner.cargoBusy(target))
-        #expect(chmod(lock, 0o000) == 0)
-        #expect(WorktreeScanner.cargoBusy(target))
-        #expect(chmod(lock, 0o600) == 0)
-        let debug = target.appendingPathComponent("debug").path
-        #expect(chmod(debug, 0o000) == 0)
-        defer { _ = chmod(debug, 0o755) }
-        #expect(WorktreeScanner.cargoBusy(target))
+    @Test func 工作根设成cargo目录时_build下长得像项目的target也不列不删() {
+        let root = home.appendingPathComponent(".cargo")
+        t.file(".cargo/build/Cargo.toml")
+        t.file(".cargo/build/target/debug/app", bytes: 100, modified: daysAgo(10))
+        writeTag(".cargo/build/target/CACHEDIR.TAG")
+        let run = quiet()
+        run.on(0, "") { a, _ in a.contains("check-ignore") }
+        let found = BuildScanner(home: home, workRoot: root, now: now, runner: run, minBytes: 0).scan()
+        #expect(found.allSatisfy { $0.cleanup == Cleanup.none })
+        let target = root.appendingPathComponent("build/target").path
+        let g = SafetyGuard(home: home, workRoot: root)
+        #expect(g.refusal(for: finding(target)) != nil)
+        // worktree 那条规则也一样
+        let wt = root.appendingPathComponent("build/.claude/worktrees/a/target").path
+        #expect(g.refusal(for: finding(wt)) != nil)
     }
 
-    @Test func 不是target的目录_有读不了的子目录照旧不算在编译() {
-        // Swift 的 .build、归档、应用缓存：没有 cargo 锁，列不出照旧忽略，不挡原有的「恢复权限再删」
-        for name in ["app/.build", "archive/old"] {
-            let dir = t.dir("work/\(name)")
-            t.file("work/\(name)/sub/x")
-            let sub = dir.appendingPathComponent("sub").path
-            #expect(chmod(sub, 0o000) == 0)
-            #expect(!WorktreeScanner.cargoBusy(dir), "\(name)")
-            _ = chmod(sub, 0o755)
-        }
+    @Test func 分组名写明是共用的_不说正在用() throws {
+        make(at: daysAgo(30))
+        let f = try #require(scan().first)
+        #expect(f.category == Category.sharedBuild && f.category == "共用编译中间产物")
+    }
+
+    @Test func 第一次列出那天不算一天涨了这么多() {
+        let gb: Int64 = 1_073_741_824
+        let old = UsageSample(at: daysAgo(1), totalBytes: 460 * gb, freeBytes: 50 * gb, parts: ["x": gb], version: 2)
+        let new = UsageSample(at: now, totalBytes: 460 * gb, freeBytes: 50 * gb,
+                              parts: ["x": gb, "postpane · 共用编译中间产物": 12 * gb], version: Usage.version)
+        #expect(Usage.version == 3)
+        #expect(!Usage.changes(from: old, to: new).contains { $0.name.contains("共用编译中间产物") })
     }
 }
