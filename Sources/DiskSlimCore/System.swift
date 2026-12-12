@@ -204,7 +204,11 @@ public func withFileLock<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
     return try body()
 }
 
+/// 每次都读最新值：Foundation 把读过的卷容量缓存在 URL 上，同一个 URL 在同一轮里再读会拿到旧数，
+/// 清理前后两个数因此一字节不差（issue #38）。
 public func diskStatus(of url: URL) -> DiskStatus? {
+    var url = url
+    url.removeAllCachedResourceValues()
     guard let v = try? url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey]),
           let total = v.volumeTotalCapacity, let available = v.volumeAvailableCapacity else { return nil }
     return DiskStatus(totalBytes: Int64(total), availableBytes: Int64(available))
