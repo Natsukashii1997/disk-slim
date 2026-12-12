@@ -496,7 +496,7 @@ public struct Cleaner {
                     || !TempProfiles.blockers(real, processes: processes, open: open, now: Date(), name: name).isEmpty
                     || open.map { o in o.contains { $0 == m.orig.path || $0.hasPrefix(m.orig.path + "/") } } ?? true
                 if busy { putBack(m.staged, name); continue }
-                // 改成「删除中」再删：中途断了，下次接着删，不当成完整配置放回
+                // 改成「删除中」再删：中途断了，下次只改成「没删完」，不放回、不接着删
                 let deleting = TempProfiles.stagedName(name, prefix: TempProfiles.deletingPrefix)
                 guard TempProfiles.move(dirs.stage, m.staged, dirs.stage, deleting) else { putBack(m.staged, name); continue }
                 if TempProfiles.removeTree(at: dirs.stage, deleting, expect: m.id, hook: beforeRemovingTempItem) {
