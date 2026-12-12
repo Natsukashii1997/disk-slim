@@ -15,24 +15,19 @@ let usage = """
   --home <目录>  --work <目录>   换一个主目录 / 项目目录（自测用的沙盒）
 """
 
-var args = Array(CommandLine.arguments.dropFirst())
-
-func option(_ name: String) -> URL? {
-    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
-    let value = args[i + 1]
-    args.removeSubrange(i...(i + 1))
-    return URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
-}
-
-let sandboxHome = option("--home")
-let workRoot = option("--work")
-// 只换项目目录、不换主目录时，下载文件夹和清理命令还是真实电脑上的：不允许这样半个沙盒
-if workRoot != nil && sandboxHome == nil {
-    FileHandle.standardError.write(Data("--work 要和 --home 一起用（只给 --work 时，下载文件夹和清理命令仍然作用在真实电脑上）\n".utf8))
+let options: CommandLineOptions
+switch CommandLineOptions.parse(Array(CommandLine.arguments.dropFirst())) {
+case .success(let o): options = o
+case .failure(let f):
+    // 写错的选项不当成没给：没给 --home 就会作用在真实电脑上
+    FileHandle.standardError.write(Data("\(f.message)\n\n\(usage)\n".utf8))
     exit(2)
 }
+let args = options.rest
+let sandboxHome = options.home
+let workRoot = options.work
 let home = sandboxHome ?? FileManager.default.homeDirectoryForCurrentUser
-let scan = Scan(home: home, workRoot: workRoot)
+let scan = Scan(home: home, workRoot: workRoot, isolated: sandboxHome != nil)
 // 指定了 --home 就是沙盒自测：不运行清理命令，它们会作用在真实电脑上
 let cleaner = scan.cleaner(sandbox: sandboxHome != nil)
 let riskLabel: [Risk: String] = [.safe: "安全", .confirm: "需确认", .readOnly: "只展示"]
@@ -110,8 +105,13 @@ case "clean":
     let picked = suggested.filter { !$0.irreplaceable }
     let panelOnly = suggested.filter(\.irreplaceable)
     if !panelOnly.isEmpty { print("有 \(panelOnly.count) 项（\(formatBytes(total(panelOnly)))）删了回不来，只能在面板里确认后删，这里不处理：\(panelOnly.map(\.title).joined(separator: "、"))") }
-    if picked.isEmpty { print("没有默认勾选的项，不需要清理。"); break }
     let execute = args.contains("--yes")
+    if picked.isEmpty {
+        // 没有要清的项也收一下上次断在暂存目录里的（只在执行时，预览不写）
+        if execute, let note = cleaner.tidyStaging() { print(note) }
+        print("没有默认勾选的项，不需要清理。")
+        break
+    }
     print(execute ? "执行：\(picked.count) 项" : "预览：默认勾选 \(picked.count) 项，共 \(formatBytes(total(picked)))")
     // 按清理方式分三组：废纸篓、直接删除、清理命令
     let groups: [(Cleanup, [Finding])] = [

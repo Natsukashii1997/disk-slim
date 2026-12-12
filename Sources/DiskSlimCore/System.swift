@@ -60,9 +60,10 @@ public final class SizeMeter {
     }
 
     /// 先测量但不记入量具；清理确认成功后再调用 `confirm`。
-    func measure(_ url: URL) -> SizeMeasurement {
+    /// - excluding：同一批里先量过、还没确认的硬链接，这次不再计
+    func measure(_ url: URL, excluding: Set<FileID> = []) -> SizeMeasurement {
         var fileIDs = Set<FileID>()
-        let bytes = measureSize(url, seen: seen, pending: &fileIDs, onError: {})
+        let bytes = measureSize(url, seen: excluding.isEmpty ? seen : seen.union(excluding), pending: &fileIDs, onError: {})
         return SizeMeasurement(bytes: bytes, fileIDs: fileIDs)
     }
 

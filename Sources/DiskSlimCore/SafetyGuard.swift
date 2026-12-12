@@ -4,7 +4,8 @@ import Foundation
 /// 只认这几种：
 /// - 移到废纸篓：下载文件夹第一层的项；已知位置表里标为移到废纸篓的路径本身，或逐个子目录清的子项（如 Codex 备份）。
 /// - 直接删除：`<work>/<项目>/.claude/worktrees/<名称>/target`；项目主目录和 Sandbox 里的编译产物（位置规则在 `BuildScanner`）；
-///   已知位置表里标为直接删除的路径本身；做完事留下的两种（证据目录里超出最新 3 份的旧安装包、归档里说好要删的，规则在 `LeftoverScanner`）。
+///   已知位置表里标为直接删除的路径本身；做完事留下的两种（证据目录里超出最新 3 份的旧安装包、归档里说好要删的，规则在 `LeftoverScanner`）；
+///   临时目录第一层里测试浏览器留下的配置目录（规则在 `TempProfiles`）。
 /// - 运行命令：只认已知位置表里写死的命令，而且这一项的路径必须正是表里这条命令对应的路径；
 ///   另加 Codex 自己的删会话命令，只对得上会话目录里的记录文件（是不是子任务由执行前复核再查一遍状态库）。
 /// 路径中间任何一层是符号链接一律拒绝（直接删除时最后一层也不许是链接）：防止删到允许范围以外。
@@ -13,9 +14,13 @@ public struct SafetyGuard {
     let workRoot: URL
     let places: [Place]
     let now: () -> Date
+    /// 测试浏览器临时配置所在的临时目录（`TempProfiles.root`）；nil 表示认不准，这一类一律不删
+    let tempRoot: URL?
 
-    public init(home: URL, workRoot: URL, places: [Place] = KnownPlaces.all, now: @escaping () -> Date = { Date() }) {
+    /// `isolated`：是不是沙盒自测（换了主目录）；nil 时按主目录是不是本机用户的来认
+    public init(home: URL, workRoot: URL, places: [Place] = KnownPlaces.all, isolated: Bool? = nil, now: @escaping () -> Date = { Date() }) {
         self.now = now
+        self.tempRoot = TempProfiles.root(home: home, isolated: isolated)
         self.home = home
         self.workRoot = workRoot
         self.places = places
@@ -34,6 +39,11 @@ public struct SafetyGuard {
         switch f.cleanup {
         case .none:
             return "这一项没有清理方式"
+        case .remove where f.kind == .tempProfile:
+            // 临时目录第一层的浏览器配置目录：名字、形状都要对，自己和上面都不许是链接（临时目录按真实路径比，issue #45）
+            guard let root = tempRoot else { return "认不准临时目录在哪，这一类不删" }
+            if !f.paths.allSatisfy({ TempProfiles.allows($0, root: root) }) { return "不是临时目录里测试浏览器的配置目录" }
+            return f.paths.contains { hasSymlink($0, under: root) } ? "路径里有符号链接" : nil
         case .remove where f.kind == .oldCopies || f.kind == .archive:
             if f.paths.contains(where: { hasSymlink($0, under: home) }) { return "路径里有符号链接" }
             return LeftoverScanner.refusal(f.paths, home: home, now: now())

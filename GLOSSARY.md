@@ -11,6 +11,7 @@
 | 分组 | `Finding.category` | 界面按它分组的中文名，如「安装包」「包管理器缓存」。分组名只在 `Kind.swift` 的 `Category` 里写一遍；判断「这一项是什么」用 `Finding.kind`，不拿文案去比，给人看的名字（`friendlyName`、`pickedLabel`、`Usage.partName`）都从它派生，`FindingKindTests` 逐字锁着 |
 | 安全 / 需确认 / 只展示 | `Risk.safe` / `.confirm` / `.readOnly` | 风险等级。只展示的任何路径都删不了。易混：标 `safe` 不等于能清，能不能清看 `cleanup` |
 | 怎么清 | `Cleanup.trash` / `.remove` / `.command` / `.none` | 移到废纸篓 / 直接删（只给可再生的目录）/ 跑工具自带的清理命令 / 清不了 |
+| 测试浏览器留下的临时配置 | `Category.tempProfile`、`TempProfiles`、`TempProfileScanner`（`TempProfiles.swift`） | 系统临时目录第一层里，截图、测试脚本启动浏览器时建的配置目录（`cdp-*` 等），用完没删。1 天以上没动、没有浏览器在用的合成一项，默认勾选、可进自动清理；沙盒主目录用 `<主目录>/tmp`，不碰真机的（issue #45） |
 | 删了找不回的 | `Finding.irreplaceable` | 旧安装包、归档、Codex 子任务记录：不进废纸篓，只有用户在确认页点了才删 |
 | 默认勾选 | `Finding.suggested` | 扫描规则建议清它。扫描器给初值，之后三道调整：命令找不到（`applyAvailability`）、上次几乎没释放（`applyHistory`）、用户选过保留（`applyDecisions`） |
 | 现在勾着 | `Store.selected` | 用户此刻在界面上勾着的项，初值是所有默认勾选的 |
