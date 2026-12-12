@@ -2,6 +2,8 @@ import Foundation
 
 /// worktree `target/` 以外的编译产物（issue #31）：项目主目录的 `target/`、`.build/`，worktree 里的 `.build/`，
 /// 以及 `~/Sandbox` 往下两层里的。2026-12-10 驿窗主目录的 `target/` 有 22 GB，静置十天，扫描一句没提。
+/// 另外列出多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（cargo 的 `build.build-dir`，issue #42），只看不删：
+/// 所有会话都在用它，删除前的检查还挡不住「检查完到真删之间被调包」（issue #44），三轮独立审查后定为先只展示。
 ///
 /// 只删编译产物这一个目录，代码和没提交的改动都不碰。三条都满足才算：
 /// - 是编译产物：有对应的清单文件（`Cargo.toml` / `Package.swift`），目录里有工具写的 `CACHEDIR.TAG`，并且 git 没有跟踪它；
@@ -44,9 +46,51 @@ public struct BuildScanner {
 
     static func sandbox(_ home: URL) -> URL { home.appendingPathComponent("Sandbox") }
 
+    /// 共用编译中间产物放在这里，一个名字一个目录（issue #42）
+    static func sharedRoot(_ home: URL) -> URL { home.appendingPathComponent(".cargo/build") }
+
+    /// 名字只含字母、数字和 `.` `_` `-`，不以 `.` 开头（`lsof` 会转义换行等字符，认不准）
+    static func safeName(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix(".")
+            && name.unicodeScalars.allSatisfy { ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || "._-".unicodeScalars.contains($0) }
+    }
+
+    /// cargo 写的 `CACHEDIR.TAG` 第一行
+    static let cacheDirSignature = "Signature: 8a477f597d28d172789f06886806bc55"
+
+    /// 标记文件是普通文件、开头是 cargo 的签名。不跟随链接、不等管道（非阻塞打开），只读前 4 KB
+    static func tagIsCargo(_ tag: URL) -> Bool {
+        let fd = open(tag.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = read(fd, &buf, buf.count)
+        return n > 0 && String(decoding: buf[0..<n], as: UTF8.self).hasPrefix(cacheDirSignature)
+    }
+
+    /// 共用目录：只列、不删（`cleanup: .none`，安全门也不放行这个位置）
+    func sharedFindings() -> [Finding] {
+        let root = Self.sharedRoot(home)
+        // 路径从主目录拼出来：列目录给的写法可能被系统改过（临时目录 /var → /private/var）
+        return Self.subdirs(root).map { root.appendingPathComponent($0.lastPathComponent) }.compactMap { dir in
+            var st = stat()
+            guard Self.safeName(dir.lastPathComponent), !hasSymlink(dir.path, under: home),
+                  lstat(dir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR,
+                  Self.tagIsCargo(dir.appendingPathComponent("CACHEDIR.TAG")) else { return nil }
+            let bytes = sizeOf(dir)
+            if bytes < minBytes { return nil }
+            let built = WorktreeScanner.lastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
+            return Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent)（共用）",
+                           detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全",
+                           paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)
+        }
+    }
+
     public func scan() -> [Finding] {
         let candidates = self.candidates()
-        if candidates.isEmpty { return [] }
+        if candidates.isEmpty { return sharedFindings() }
         let processes = runner.run(["ps", "-axo", "command"], cwd: nil)
         let open = WorktreeScanner.openPaths(runner)
         return candidates.compactMap { label, dir in
@@ -65,7 +109,7 @@ public struct BuildScanner {
             return Finding(area: .hidden, category: idle ? Category.idleProjectBuild : Category.recentProjectBuild, title: label,
                            detail: "最后编译 \(built)，代码不动；下次编译会从头来，慢几分钟",
                            paths: [dir.path], bytes: bytes, risk: idle ? .safe : .confirm, suggested: true, cleanup: .remove)
-        }
+        } + sharedFindings()
     }
 
     /// 要看的目录：名字 → 产物目录。worktree 里的 `target/` 归 `WorktreeScanner`（它还要看 PR 合没合），这里不重复列
@@ -94,7 +138,27 @@ public struct BuildScanner {
                 add(sub, "Sandbox · \(top.lastPathComponent)/\(sub.lastPathComponent)", under: home)
             }
         }
-        return list
+        // 共用编译目录那一块整个不归这里：工作根设到 `~/.cargo` 时，`~/.cargo/build/target` 也会长得像项目编译产物（审查 #42 第 4 轮 P1）
+        return list.filter { !Self.underShared($0.1.path, home: home) }
+    }
+
+    /// 路径在 `~/.cargo/build` 里面（含它本身）。两种认法有一个认出来就算：
+    /// - 字符串不分大小写比（macOS 默认卷不分大小写）；
+    /// - 按文件系统身份比：从这个路径往上一层层找，哪一层和 `~/.cargo/build` 是同一个目录（设备号 + 节点号）就算。
+    ///   路径换个写法（`/System/Volumes/Data/Users/…`、看着一样的字母、大小写）都指向同一个目录，字符串比不全（审查 #42 第 5、6 轮 P1）
+    static func underShared(_ path: String, home: URL) -> Bool {
+        let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents.map { $0.lowercased() }
+        let r = sharedRoot(home).standardizedFileURL.pathComponents.map { $0.lowercased() }
+        if p.count >= r.count && Array(p.prefix(r.count)) == r { return true }
+        var root = stat()
+        guard stat(sharedRoot(home).path, &root) == 0 else { return false }
+        var u = URL(fileURLWithPath: path).standardizedFileURL
+        while true {
+            var st = stat()
+            if lstat(u.path, &st) == 0, st.st_dev == root.st_dev, st.st_ino == root.st_ino { return true }
+            if u.path == "/" { return false }
+            u.deleteLastPathComponent()
+        }
     }
 
     private static func subdirs(_ dir: URL) -> [URL] {
@@ -166,6 +230,8 @@ public struct BuildScanner {
             let p = URL(fileURLWithPath: path).standardizedFileURL.pathComponents, r = root.standardizedFileURL.pathComponents
             return p.count > r.count && Array(p.prefix(r.count)) == r ? Array(p.dropFirst(r.count)) : nil
         }
+        // `~/.cargo/build` 里的一律不放行，不管工作根设在哪（审查 #42 第 4 轮 P1）
+        if underShared(path, home: home) { return false }
         let names = Set(tools.map(\.dir))
         if let c = rest(workRoot) {
             if c.count == 2 { return names.contains(c[1]) && !c[0].hasPrefix(".") }

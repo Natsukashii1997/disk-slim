@@ -17,6 +17,8 @@ public enum Category {
     public static let idleProjectBuild = "闲置项目的编译产物"
     public static let recentProjectBuild = "最近编译过的项目编译产物"
     public static let blockedProjectBuild = "正在用的项目编译产物"
+    /// 多个工作目录共用的编译中间产物（issue #42）：只看不删
+    public static let sharedBuild = "共用编译中间产物"
     // 已知位置
     public static let packageCache = "包管理器缓存"
     public static let appCache = "应用缓存"
@@ -53,7 +55,7 @@ extension Finding {
         case Category.staleDownload: .staleDownload
         case Category.recentBigDownload: .recentBigDownload
         case Category.landedBuild, Category.activeBuild, Category.blockedBuild: .worktreeBuild
-        case Category.idleProjectBuild, Category.recentProjectBuild, Category.blockedProjectBuild: .projectBuild
+        case Category.idleProjectBuild, Category.recentProjectBuild, Category.blockedProjectBuild, Category.sharedBuild: .projectBuild
         case Category.packageCache: .packageCache
         case Category.appCache: .appCache
         case Category.appLog: .appLog

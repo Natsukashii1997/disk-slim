@@ -25,7 +25,8 @@ public struct Scan {
         let start = Date()
         let known = applyDecisions(
             DownloadsScanner(root: home.appendingPathComponent("Downloads"), now: now, meta: meta).scan()
-            + WorktreeScanner(workRoot: workRoot, now: now, runner: runner).scan()
+            // `~/.cargo/build` 里的只有共用目录那一条（只看不删）能出现；工作根设到 `~/.cargo` 时 worktree 规则也会认到里面，去掉（审查 #42 第 6 轮 P2）
+            + WorktreeScanner(workRoot: workRoot, now: now, runner: runner).scan().filter { f in !f.paths.contains { BuildScanner.underShared($0, home: home) } }
             + BuildScanner(home: home, workRoot: workRoot, now: now, runner: runner).scan()
             + applyHistory(applyAvailability(KnownPlacesScanner(home: home, now: now, openFiles: { OpenFiles.list(runner) }).scan(), runner: runner),
                            history: OperationLog.standard(home: home).load(readOnly: true), now: now)
