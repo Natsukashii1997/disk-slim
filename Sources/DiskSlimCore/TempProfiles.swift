@@ -96,17 +96,35 @@ public enum TempProfiles {
 
     // MARK: 按目录句柄挪和删（第 2 轮审查）
 
-    /// 清理器挪进暂存目录、还没核对完的名字：「核对中-原名-UUID」。补删只认纯 UUID 的名字，不会删它；下次清理时放回原处
+    /// 清理器挪进暂存目录、还没核对完的名字：「核对中-原名-UUID」。补删只认纯 UUID 的名字，不会删它；中途断了，下次清理放回原处
     static let checkingPrefix = "核对中-"
-    static func stagedName(_ name: String) -> String { checkingPrefix + name + "-" + UUID().uuidString }
-    /// 暂存名里的原名；不是这个格式、原名不像配置目录的都是 nil
-    static func stagedOriginal(_ staged: String) -> String? {
-        guard staged.hasPrefix(checkingPrefix), staged.count > checkingPrefix.count + 37 else { return nil }
-        let body = staged.dropFirst(checkingPrefix.count)
-        let tail = body.suffix(37), name = String(body.dropLast(37))
-        guard tail.first == "-", UUID(uuidString: String(tail.dropFirst())) != nil, nameMatches(name) else { return nil }
-        return name
+    /// 核对通过、开始删的名字：「删除中-原名-UUID」。中途断了，下次清理接着删，不放回（可能已经删了一半）
+    static let deletingPrefix = "删除中-"
+    /// 删到一半停下的（里面有东西被换过或读不出来）：「没删完-原名-UUID」。恢复和补删都不认，留给人看
+    static let unfinishedPrefix = "没删完-"
+    /// 暂存目录里的锁文件：清理和恢复都拿着它，同一时间只有一个清理在动暂存目录
+    static let lockName = ".lock"
+    static func stagedName(_ name: String, prefix: String = checkingPrefix) -> String { prefix + name + "-" + UUID().uuidString }
+    /// 暂存名拆成（是不是已经开始删、原名）；不是这个格式、原名不像配置目录的都是 nil
+    static func stagedEntry(_ staged: String) -> (deleting: Bool, name: String)? {
+        for (prefix, deleting) in [(checkingPrefix, false), (deletingPrefix, true)] where staged.hasPrefix(prefix) {
+            guard staged.count > prefix.count + 37 else { return nil }
+            let body = staged.dropFirst(prefix.count)
+            let tail = body.suffix(37), name = String(body.dropLast(37))
+            guard tail.first == "-", UUID(uuidString: String(tail.dropFirst())) != nil, nameMatches(name) else { return nil }
+            return (deleting, name)
+        }
+        return nil
     }
+
+    /// 目录句柄现在对应的路径（只用来测试里认是哪个目录）
+    static func path(of fd: Int32) -> String? {
+        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return fcntl(fd, F_GETPATH, &buf) == 0 ? String(cString: buf) : nil
+    }
+
+    /// 只给测试用：逐项删之前调一下，好在这一刻把东西换掉
+    nonisolated(unsafe) static var beforeRemoving: ((_ dirFD: Int32, _ name: String) -> Void)?
 
     /// 只读打开一个目录，最后一层是链接就失败
     static func openDir(_ path: String) -> Int32 { open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
@@ -136,44 +154,67 @@ public enum TempProfiles {
     }
 
     /// 删掉 parentFD 下名叫 name 的目录。先打开它，确认就是核对过的那一个（设备号 + 节点号）、还是配置目录的样子，
-    /// 再按句柄往下删，不跟链接走。名字中途被换掉：打开的不是它就不删；换进来的非空目录最后一步删不掉
+    /// 再按句柄往下删，不跟链接走。名字中途被换掉：打开的不是它就不删；最后删空目录前再认一次名字对应的还是它
     static func removeTree(at parentFD: Int32, _ name: String, expect: Identity) -> Bool {
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         guard identity(fd: fd) == expect, looksLikeProfile(fd: fd) else { close(fd); return false }
-        let ok = removeContents(fd)
+        let ok = removeContents(fd, dev: expect.dev)
         close(fd)
-        return ok && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
+        return ok && identity(at: parentFD, name) == expect && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
     }
 
-    /// 删掉目录句柄 fd 里的全部内容。只读的目录先给自己加上读写权限；子目录按句柄打开、不跟链接
-    private static func removeContents(_ fd: Int32) -> Bool {
+    /// 删掉暂存目录里上次删到一半的。只认目录本身、和暂存目录在同一个卷上的
+    static func removeLeftover(at parentFD: Int32, _ name: String) -> Bool {
+        var parent = stat()
+        guard fstat(parentFD, &parent) == 0 else { return false }
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        guard let id = identity(fd: fd), id.dev == parent.st_dev else { close(fd); return false }
+        let ok = removeContents(fd, dev: id.dev)
+        close(fd)
+        return ok && identity(at: parentFD, name) == id && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
+    }
+
+    /// 删掉目录句柄 fd 里的全部内容。每一项按读目录时记下的节点号认：删之前对不上（被换过）、
+    /// 不在同一个卷上的不碰；子目录按句柄打开、不跟链接，打开后再认一次。读目录中途出错，这一层一项都不删
+    private static func removeContents(_ fd: Int32, dev: Int32) -> Bool {
         var st = stat()
         if fstat(fd, &st) == 0, st.st_mode & S_IRWXU != S_IRWXU { fchmod(fd, (st.st_mode & 0o7777) | S_IRWXU) }
         let listing = dup(fd)
         guard listing >= 0 else { return false }
         guard let dir = fdopendir(listing) else { close(listing); return false }
-        var names: [[CChar]] = []
-        while let e = readdir(dir) {
+        var entries: [(name: [CChar], ino: UInt64)] = []
+        var readFailed = false
+        while true {
+            errno = 0
+            guard let e = readdir(dir) else { readFailed = errno != 0; break }
             let n = Int(e.pointee.d_namlen)
             var name = withUnsafeBytes(of: e.pointee.d_name) { Array($0.prefix(n)).map { CChar(bitPattern: $0) } }
             if name == [46] || name == [46, 46] { continue }
             name.append(0)
-            names.append(name)
+            entries.append((name, e.pointee.d_ino))
         }
         closedir(dir)
+        if readFailed { return false }
         var ok = true
-        for name in names {
-            if unlinkat(fd, name, 0) == 0 { continue }
-            var sub = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            if sub < 0 && errno == EACCES {
-                fchmodat(fd, name, S_IRWXU, AT_SYMLINK_NOFOLLOW)
-                sub = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        for entry in entries {
+            let name = entry.name
+            beforeRemoving?(fd, String(cString: name))
+            var item = stat()
+            guard fstatat(fd, name, &item, AT_SYMLINK_NOFOLLOW) == 0, item.st_ino == entry.ino, item.st_dev == dev else { ok = false; continue }
+            if (item.st_mode & S_IFMT) != S_IFDIR {
+                if unlinkat(fd, name, 0) != 0 { ok = false }
+                continue
             }
+            if item.st_mode & S_IRWXU != S_IRWXU { fchmodat(fd, name, (item.st_mode & 0o7777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) }
+            let sub = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard sub >= 0 else { ok = false; continue }
-            let inner = removeContents(sub)
+            var opened = stat()
+            guard fstat(sub, &opened) == 0, opened.st_ino == entry.ino, opened.st_dev == dev else { close(sub); ok = false; continue }
+            let inner = removeContents(sub, dev: dev)
             close(sub)
-            if !inner || unlinkat(fd, name, AT_REMOVEDIR) != 0 { ok = false }
+            if !inner || identity(at: fd, String(cString: name)) != Identity(dev: dev, ino: entry.ino) || unlinkat(fd, name, AT_REMOVEDIR) != 0 { ok = false }
         }
         return ok
     }

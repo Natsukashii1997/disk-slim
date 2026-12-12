@@ -218,7 +218,7 @@ public struct Cleaner {
             let mtime = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate] as? Date) ?? now
             if now.timeIntervalSince(mtime) >= 3600 { try? removeEvenReadOnly(u) }
         }
-        recoverTempProfiles(now: now)
+        recoverTempProfiles()
     }
 
     private func clean(_ f: Finding, processes: String?, meter: SizeMeter) -> ItemResult {
@@ -365,25 +365,43 @@ public struct Cleaner {
         let r = TempProfiles.openDir(root.path)
         guard r >= 0 else { return nil }
         // 临时目录是 realpath 过的，路径上没有链接；再核一次手里打开的就是它
-        guard TempProfiles.realPath(root.path) == root.path, TempProfiles.identity(fd: r) == TempProfiles.identity(root) else { close(r); return nil }
+        guard TempProfiles.realPath(root.path) == root.path, let held = TempProfiles.identity(fd: r), let onPath = TempProfiles.identity(root),
+              held == onPath else { close(r); return nil }
         let s = TempProfiles.openDir(stage.path)
         guard s >= 0 else { close(r); return nil }
         return (r, s, stage)
     }
 
-    /// 上次清理挪进暂存目录、没核对完就断了的（被强退、断电），放一小时以上的放回原处；原处已经有同名的就留着，下次再试。这里从不删
-    func recoverTempProfiles(now: Date) {
+    /// 拿暂存目录的锁（不等）：清理和恢复都拿着它，同一时间只有一个清理在动这个暂存目录。
+    /// 拿着锁的进程一退出（哪怕被强退）锁就放开。返回锁文件的句柄，关掉就放开；拿不到是 nil
+    private func lockTempStage(_ stageFD: Int32) -> Int32? {
+        let fd = openat(stageFD, TempProfiles.lockName, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return nil }
+        return fd
+    }
+
+    /// 上次清理断在暂存目录里的（被强退、断电）：拿到锁就说明没有别的清理还在处理它们。
+    /// 还在核对的、还是配置目录样子的放回原处（原处已经有同名的就留着，下次再试）；不像配置目录的留着不动；
+    /// 已经开始删的接着删完（可能已经删了一半，不当成完整配置放回）
+    func recoverTempProfiles() {
         guard let root = safety.tempRoot, let dirs = openTempDirs(root, create: false) else { return }
         defer { close(dirs.root); close(dirs.stage) }
+        guard let lock = lockTempStage(dirs.stage) else { return }
+        defer { close(lock) }
         for name in (try? FileManager.default.contentsOfDirectory(atPath: dirs.stageURL.path)) ?? [] {
-            guard let orig = TempProfiles.stagedOriginal(name) else { continue }
-            var st = stat()
-            // 改名会刷新状态改变时间：按它算放进来多久，别的清理可能正在核对刚放进来的
-            guard fstatat(dirs.stage, name, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFDIR,
-                  now.timeIntervalSince1970 - Double(st.st_ctimespec.tv_sec) >= 3600 else { continue }
-            _ = TempProfiles.move(dirs.stage, name, dirs.root, orig)
+            guard let entry = TempProfiles.stagedEntry(name), TempProfiles.identity(at: dirs.stage, name) != nil else { continue }
+            if entry.deleting { _ = TempProfiles.removeLeftover(at: dirs.stage, name); continue }
+            let fd = openat(dirs.stage, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            let profile = TempProfiles.looksLikeProfile(fd: fd)
+            close(fd)
+            if profile { _ = TempProfiles.move(dirs.stage, name, dirs.root, entry.name) }
         }
     }
+
+    /// 只补删和恢复暂存目录（这次没有要清的项时也让上次断掉的有机会收尾）
+    public func tidyStaging() { clearStaging() }
 
     /// 临时目录里测试浏览器的配置目录（issue #45）。检查和删除之间目录可能被换掉、浏览器可能又用上，所以：
     /// 1. 每个目录动手前现查名字、形状、锁、修改时间，记下它是哪一个（设备号 + 节点号），排他改名挪进暂存目录，
@@ -399,6 +417,8 @@ public struct Cleaner {
         if existing.isEmpty { return result(.skipped, "已经不在了", 0) }
         guard let dirs = openTempDirs(root, create: true) else { return result(.skipped, "暂存目录用不了，这次不删", 0) }
         defer { close(dirs.root); close(dirs.stage) }
+        guard let lock = lockTempStage(dirs.stage) else { return result(.skipped, "另一个清理正在处理测试浏览器的临时配置，这次不删", 0) }
+        defer { close(lock) }
         guard let before = TempProfiles.processes(runner) else { return result(.skipped, "查不到有没有浏览器在用，这次不删", 0) }
         var moved: [(orig: URL, staged: String, id: TempProfiles.Identity)] = [], kept = 0, stuck: [String] = [], foreign = 0
 
@@ -421,10 +441,13 @@ public struct Cleaner {
 
         var bytes: Int64 = 0, deleted = 0, failed = 0
         if !moved.isEmpty {
+            // 量大小要把整棵树走一遍，比较慢：放在最后一次查之前，查完马上删，中间不留长空档
+            let measurements = moved.map { meter.measure(dirs.stageURL.appendingPathComponent($0.staged)) }
             let processes = TempProfiles.processes(runner), open = TempProfiles.openFiles(runner)
             // 暂存目录这期间被换掉（挪走、换成链接）：路径上查到的不是手里这个，查的结果不作数，全部放回
-            let stageIntact = stagingUsable && TempProfiles.identity(dirs.stageURL) == TempProfiles.identity(fd: dirs.stage)
-            for m in moved {
+            let heldStage = TempProfiles.identity(fd: dirs.stage), pathStage = TempProfiles.identity(dirs.stageURL)
+            let stageIntact = stagingUsable && heldStage != nil && heldStage == pathStage
+            for (m, measurement) in zip(moved, measurements) {
                 let name = m.orig.lastPathComponent
                 // 暂存的已经不是核对过的那个：不是我们放的，不挪不删
                 guard TempProfiles.identity(at: dirs.stage, m.staged) == m.id else { foreign += 1; continue }
@@ -435,12 +458,16 @@ public struct Cleaner {
                     || !TempProfiles.blockers(real, processes: processes, open: open, now: Date(), name: name).isEmpty
                     || open.map { o in o.contains { $0 == m.orig.path || $0.hasPrefix(m.orig.path + "/") } } ?? true
                 if busy { putBack(m.staged, name); continue }
-                let measurement = meter.measure(path)
-                if TempProfiles.removeTree(at: dirs.stage, m.staged, expect: m.id) {
+                // 改成「删除中」再删：中途断了，下次接着删，不当成完整配置放回
+                let deleting = TempProfiles.stagedName(name, prefix: TempProfiles.deletingPrefix)
+                guard TempProfiles.move(dirs.stage, m.staged, dirs.stage, deleting) else { putBack(m.staged, name); continue }
+                if TempProfiles.removeTree(at: dirs.stage, deleting, expect: m.id) {
                     meter.confirm(measurement)
                     bytes += measurement.bytes
                     deleted += 1
                 } else {
+                    // 删到一半停下：里面可能有被换进来的东西。改成「没删完-」，恢复和补删都不认，留给人看
+                    _ = TempProfiles.move(dirs.stage, deleting, dirs.stage, TempProfiles.stagedName(name, prefix: TempProfiles.unfinishedPrefix))
                     failed += 1
                 }
             }
@@ -449,9 +476,10 @@ public struct Cleaner {
         if kept > 0 { notes.append("\(kept) 个还在用或情况变了，没删") }
         if !stuck.isEmpty { notes.append("\(stuck.count) 个放不回原处（原处又有了同名的），留在 \(dirs.stageURL.path)，下次清理再试着放回") }
         if foreign > 0 { notes.append("\(foreign) 个在暂存目录里被换成了别的，没碰，在 \(dirs.stageURL.path)") }
-        if failed > 0 { notes.append("\(failed) 个没删完，下次清理时放回原处") }
+        if failed > 0 { notes.append("\(failed) 个删到一半停下了（里面有东西被换过或读不出来），剩下的没再碰，在 \(dirs.stageURL.path)") }
         let problems = !stuck.isEmpty || foreign > 0 || failed > 0
         if deleted == 0 {
+            if failed > 0 { return result(.failed, "没删完：" + notes.joined(separator: "；"), 0) }
             return problems ? result(.failed, "一个也没删：" + notes.joined(separator: "；"), 0)
                             : result(.skipped, "都还在用，或扫描后情况变了，这次不删", 0)
         }

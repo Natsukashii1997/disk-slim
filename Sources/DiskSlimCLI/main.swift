@@ -105,8 +105,13 @@ case "clean":
     let picked = suggested.filter { !$0.irreplaceable }
     let panelOnly = suggested.filter(\.irreplaceable)
     if !panelOnly.isEmpty { print("有 \(panelOnly.count) 项（\(formatBytes(total(panelOnly)))）删了回不来，只能在面板里确认后删，这里不处理：\(panelOnly.map(\.title).joined(separator: "、"))") }
-    if picked.isEmpty { print("没有默认勾选的项，不需要清理。"); break }
     let execute = args.contains("--yes")
+    if picked.isEmpty {
+        // 没有要清的项也收一下上次断在暂存目录里的（只在执行时，预览不写）
+        if execute { cleaner.tidyStaging() }
+        print("没有默认勾选的项，不需要清理。")
+        break
+    }
     print(execute ? "执行：\(picked.count) 项" : "预览：默认勾选 \(picked.count) 项，共 \(formatBytes(total(picked)))")
     // 按清理方式分三组：废纸篓、直接删除、清理命令
     let groups: [(Cleanup, [Finding])] = [

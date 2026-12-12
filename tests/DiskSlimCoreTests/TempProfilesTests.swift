@@ -65,13 +65,13 @@ import Testing
         #expect(g.refusal(for: item([t.url.appendingPathComponent("tmp/cdp-ext001").path])) != nil)
     }
 
-    @Test func 三种前缀的旧配置目录合成一项_默认勾选_进自动清理() {
+    @Test func 三种前缀的旧配置目录合成一项_默认勾选_进自动清理() throws {
         let a = profile("cdp-AbC123", days: 2)
         let b = profile("puppeteer_dev_chrome_profile-x1Y2z3", days: 3)
         let c = profile("playwright_chromiumdev_profile-Q9w8e7", days: 10)
         let found = scan()
         #expect(found.count == 1)
-        let f = found[0]
+        let f = try #require(found.first)
         #expect(Set(f.paths) == Set([a, b, c].map(\.path)))
         #expect(f.paths == f.paths.sorted())
         #expect(f.category == Category.tempProfile && f.kind == .tempProfile)
@@ -81,7 +81,7 @@ import Testing
         #expect(Alerts.autoCleanPicks(found).count == 1)
     }
 
-    @Test func 一天内动过的_浏览器开着的_打开着的_都不列() {
+    @Test func 一天内动过的_浏览器开着的_打开着的_都不列() throws {
         profile("cdp-recent", days: 0.5)
         profile("cdp-byname", days: 5)
         let locked = profile("cdp-locked", days: 5)
@@ -94,7 +94,7 @@ import Testing
         run.on(0, "n/usr/bin/login\nn\(open.path)/Default/Cookies\n") { a, _ in a.first == "/usr/sbin/lsof" }
         let found = scan(run)
         #expect(found.count == 1)
-        #expect(found[0].paths == [ok.path])
+        #expect(try #require(found.first).paths == [ok.path])
     }
 
     @Test func 浏览器早就退了的锁不算在用() {
@@ -222,7 +222,7 @@ import Testing
         let run = healthyRunner()
         let scan = Scan(home: t.url, workRoot: t.url.appendingPathComponent("work"), meta: FakeMetadata(), runner: run, memory: { nil })
         let found = scan.run(now: now).findings.filter { $0.kind == .tempProfile }
-        #expect(found.count == 1 && Set(found[0].paths) == [a.path, b.path])
+        #expect(found.count == 1 && Set(found.first?.paths ?? []) == [a.path, b.path])
         let batch = scan.cleaner(sandbox: true).clean(found)
         #expect(batch.items.first?.outcome == .done, "\(batch.items.first?.message ?? "")")
         #expect(!FileManager.default.fileExists(atPath: a.path) && !FileManager.default.fileExists(atPath: b.path))
@@ -284,6 +284,21 @@ import Testing
             .filter { $0.hasPrefix(TempProfiles.checkingPrefix) }.map { stage.appendingPathComponent($0) }
     }
 
+    /// 暂存目录里恰好一个正在核对的；不是一个就记一条失败（暂存命名或暂存步骤回归），不让测试崩掉
+    func onlyChecking(_ stage: URL) -> URL? {
+        let list = checking(stage)
+        if list.count != 1 { Issue.record("暂存目录里应恰好有一个核对中的，实际 \(list.count) 个"); return nil }
+        return list[0]
+    }
+
+    /// 像另一个清理那样拿着暂存目录的锁；返回的句柄关掉就放开
+    func holdLock(_ stage: URL) throws -> Int32 {
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let fd = open(stage.appendingPathComponent(TempProfiles.lockName).path, O_CREAT | O_RDWR, 0o600)
+        #expect(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+        return fd
+    }
+
     @Test func 挪走后浏览器又起来了_放回原处() throws {
         // 第 2 轮审查 P2-2：要真走到「挪走之后」那一步——原处已经空了、暂存目录里有它
         let a = profile("cdp-late01", days: 5)
@@ -302,7 +317,7 @@ import Testing
         let a = profile("cdp-stsw01", days: 5)
         let aside = t.url.appendingPathComponent("aside")
         let batch = cleanWithFinalHook([item([a.path])]) { _, stage in
-            let staged = self.checking(stage)[0]
+            guard let staged = self.onlyChecking(stage) else { return "COMMAND\nlogin\n" }
             try! FileManager.default.moveItem(at: staged, to: aside)
             try! FileManager.default.createDirectory(at: staged, withIntermediateDirectories: false)
             FileManager.default.createFile(atPath: staged.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
@@ -322,7 +337,7 @@ import Testing
         let a = profile("cdp-stln01", days: 5)
         let elsewhere = t.url.appendingPathComponent("elsewhere")
         let batch = cleanWithFinalHook([item([a.path])]) { _, stage in
-            let name = self.checking(stage)[0].lastPathComponent
+            guard let name = self.onlyChecking(stage)?.lastPathComponent else { return "COMMAND\nlogin\n" }
             try! FileManager.default.moveItem(at: stage, to: self.t.url.appendingPathComponent("stage-aside"))
             try! FileManager.default.createDirectory(at: elsewhere.appendingPathComponent(name), withIntermediateDirectories: true)
             FileManager.default.createFile(atPath: elsewhere.appendingPathComponent(name + "/precious.txt").path, contents: Data("x".utf8))
@@ -364,19 +379,83 @@ import Testing
         try FileManager.default.moveItem(at: a, to: sa)
         try FileManager.default.moveItem(at: b, to: sb)
         t.file("tmp/cdp-left02/someone.txt") // 原处又有了同名的
-        c.clearStaging(now: Date())
-        #expect(FileManager.default.fileExists(atPath: sa.path), "刚放进来的（别的清理可能正在核对）先不动")
+        // 第 3 轮审查 P0-2：另一个清理还在（拿着锁），哪怕放了很久也不动
+        let held = try holdLock(stage)
         c.clearStaging(now: Date().addingTimeInterval(7200))
+        #expect(FileManager.default.fileExists(atPath: sa.path), "别的清理还在处理，不动")
+        close(held)
+        c.clearStaging(now: Date())
         #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("Local State").path), "放回原处")
         #expect(FileManager.default.fileExists(atPath: sb.appendingPathComponent("Local State").path), "原处有人占着：留在暂存目录，不删")
         #expect(FileManager.default.fileExists(atPath: b.appendingPathComponent("someone.txt").path))
+    }
+
+    @Test func 暂存目录里不像配置目录的_不放回临时目录() throws {
+        // 第 3 轮审查 P1-1：被换成普通目录的，不能凭名字放回去
+        let c = cleaner(FakeRunner())
+        let stage = c.tempStaging(root)
+        let plain = stage.appendingPathComponent(TempProfiles.stagedName("cdp-forgn1"))
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: plain.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
+        c.clearStaging(now: Date())
+        #expect(FileManager.default.fileExists(atPath: plain.appendingPathComponent("precious.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("cdp-forgn1").path))
+    }
+
+    @Test func 删到一半断了的_下次接着删_不放回() throws {
+        // 第 3 轮审查 P1-2：已经开始删的不当成完整配置放回去
+        let a = profile("cdp-half01", days: 5)
+        let c = cleaner(FakeRunner())
+        let stage = c.tempStaging(root)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let half = stage.appendingPathComponent(TempProfiles.deletingPrefix + "cdp-half01-" + UUID().uuidString)
+        try FileManager.default.moveItem(at: a, to: half)
+        try FileManager.default.removeItem(at: half.appendingPathComponent("Default"))
+        c.clearStaging(now: Date())
+        #expect(!FileManager.default.fileExists(atPath: half.path))
+        #expect(!FileManager.default.fileExists(atPath: a.path), "不放回临时目录")
+    }
+
+    @Test func 另一个清理拿着锁时_这次不删() throws {
+        let a = profile("cdp-lockd1", days: 5)
+        let c = cleaner(FakeRunner())
+        let held = try holdLock(c.tempStaging(root))
+        defer { close(held) }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(r.message.contains("另一个清理"), "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("Local State").path))
+    }
+
+    @Test func 删的时候里面的子目录被换成别的_不删换进来的() throws {
+        // 第 3 轮审查 P0-1：已经核对、打开了配置目录，读完名字后 Default 被换成一个普通目录
+        let a = profile("cdp-subsw1", days: 5)
+        let mine = (TempProfiles.realPath(t.url.path) ?? t.url.path) + "/"
+        let aside = t.url.appendingPathComponent("aside-default")
+        var swapped = false
+        TempProfiles.beforeRemoving = { fd, name in
+            guard !swapped, name == "Default", let dir = TempProfiles.path(of: fd), dir.hasPrefix(mine) else { return }
+            swapped = true
+            let d = URL(fileURLWithPath: dir).appendingPathComponent("Default")
+            try? FileManager.default.moveItem(at: d, to: aside)
+            try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: false)
+            FileManager.default.createFile(atPath: d.appendingPathComponent("precious.txt").path, contents: Data("x".utf8))
+        }
+        defer { TempProfiles.beforeRemoving = nil }
+        let r = try #require(cleaner(FakeRunner()).clean([item([a.path])]).items.first)
+        #expect(swapped)
+        #expect(r.outcome != .done, "\(r.message)")
+        let stage = cleaner(FakeRunner()).tempStaging(root)
+        let left = try FileManager.default.contentsOfDirectory(atPath: stage.path).filter { !$0.hasPrefix(".") }
+        #expect(left.contains { FileManager.default.fileExists(atPath: stage.appendingPathComponent($0 + "/Default/precious.txt").path) },
+                "换进来的没删：\(left)")
     }
 
     @Test func 挪走后里面又被写过_放回原处() throws {
         // 第 2 轮审查 P1-1：挪走后有程序写了里面的文件、写完关了、退出了，最后一次查时已经看不到它
         let a = profile("cdp-wrcl01", days: 5)
         let batch = cleanWithFinalHook([item([a.path])]) { _, stage in
-            let staged = self.checking(stage)[0]
+            guard let staged = self.onlyChecking(stage) else { return "COMMAND\nlogin\n" }
             self.t.setModified(staged.appendingPathComponent("Default/Cookies"), Date())
             return "COMMAND\nlogin\n"
         }

@@ -10,8 +10,11 @@ public struct CommandLineOptions: Equatable {
 
     public struct Failure: Error, Equatable { public let message: String }
 
-    /// 认得的开关；别的以 `-` 开头的都当写错
-    static let switches: Set<String> = ["--json", "--yes"]
+    /// 每个子命令认得的开关。子命令后面只能跟这些，别的（多余的词、拼错或用了别的横线的选项、重复的开关）一律当写错：
+    /// 写错的 `--home` 会被当成多余的词，不能放过，否则就落到真实电脑上（第 3 轮审查 P0-3）
+    static let switches: [String: Set<String>] = [
+        "scan": ["--json"], "clean": ["--yes"], "undo": [], "inventory": [], "growth": [], "memory": [], "doctor": [],
+    ]
 
     public static func parse(_ args: [String]) -> Result<CommandLineOptions, Failure> {
         var o = CommandLineOptions(home: nil, work: nil, rest: [])
@@ -28,12 +31,20 @@ public struct CommandLineOptions: Equatable {
                 i += 2
                 continue
             }
-            if a.hasPrefix("-") && !switches.contains(a) {
-                let hint = a.hasPrefix("--home=") || a.hasPrefix("--work=") ? "（目录用空格隔开，不用等号）" : ""
-                return .failure(Failure(message: "认不出 \(a)\(hint)"))
-            }
             o.rest.append(a)
             i += 1
+        }
+        // 子命令认不出的交给调用方打用法；认得的，后面每一项都要是它的开关、不重复
+        if let command = o.rest.first, let allowed = switches[command] {
+            var seen: Set<String> = []
+            for a in o.rest.dropFirst() {
+                guard allowed.contains(a), seen.insert(a).inserted else {
+                    let hint = a.hasPrefix("--home=") || a.hasPrefix("--work=") ? "（目录用空格隔开，不用等号）" : ""
+                    return .failure(Failure(message: "\(command) 不认 \(a)\(hint)"))
+                }
+            }
+        } else if let first = o.rest.first, first.hasPrefix("-") {
+            return .failure(Failure(message: "认不出 \(first)"))
         }
         // 只换项目目录、不换主目录时，下载文件夹和清理命令还是真实电脑上的：不允许这样半个沙盒
         if o.work != nil && o.home == nil {

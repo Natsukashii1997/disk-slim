@@ -371,7 +371,12 @@ final class Store: ObservableObject {
         state.autoCleanAt = Date()
         saveAlerts(state)
         let picks = Alerts.autoCleanPicks(r.findings)
-        guard !picks.isEmpty else { return }
+        guard !picks.isEmpty else {
+            // 没有要清的项也收一下上次断在暂存目录里的
+            let cleaner = cleaner
+            Task.detached { cleaner.tidyStaging() }
+            return
+        }
         working = true
         let cleaner = cleaner
         Task.detached {
