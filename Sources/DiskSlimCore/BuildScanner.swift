@@ -4,6 +4,7 @@ import Foundation
 /// 以及 `~/Sandbox` 往下两层里的。2026-12-10 驿窗主目录的 `target/` 有 22 GB，静置十天，扫描一句没提。
 /// 另外列出多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（cargo 的 `build.build-dir`，issue #42），只看不删：
 /// 所有会话都在用它，删除前的检查还挡不住「检查完到真删之间被调包」（issue #44），三轮独立审查后定为先只展示。
+/// 例外是里面 rustc 的旧增量编译缓存（issue #49，规则在 `IncrementalCaches`）：单列一项，按句柄删，共用那一项扣掉这部分。
 ///
 /// 只删编译产物这一个目录，代码和没提交的改动都不碰。三条都满足才算：
 /// - 是编译产物：有对应的清单文件（`Cargo.toml` / `Package.swift`），目录里有工具写的 `CACHEDIR.TAG`，并且 git 没有跟踪它；
@@ -70,22 +71,43 @@ public struct BuildScanner {
         return n > 0 && String(decoding: buf[0..<n], as: UTF8.self).hasPrefix(cacheDirSignature)
     }
 
-    /// 共用目录：只列、不删（`cleanup: .none`，安全门也不放行这个位置）
+    /// 共用目录：整个只列、不删（`cleanup: .none`，安全门也不放行这个位置）；里面的旧增量缓存另列一项，可以删（issue #49）
     func sharedFindings() -> [Finding] {
         let root = Self.sharedRoot(home)
         // 路径从主目录拼出来：列目录给的写法可能被系统改过（临时目录 /var → /private/var）
-        return Self.subdirs(root).map { root.appendingPathComponent($0.lastPathComponent) }.compactMap { dir in
+        return Self.subdirs(root).map { root.appendingPathComponent($0.lastPathComponent) }.flatMap { dir -> [Finding] in
             var st = stat()
             guard Self.safeName(dir.lastPathComponent), !hasSymlink(dir.path, under: home),
                   lstat(dir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR,
-                  Self.tagIsCargo(dir.appendingPathComponent("CACHEDIR.TAG")) else { return nil }
-            let bytes = sizeOf(dir)
-            if bytes < minBytes { return nil }
-            let built = WorktreeScanner.lastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
-            return Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent)（共用）",
-                           detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全",
-                           paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)
+                  Self.tagIsCargo(dir.appendingPathComponent("CACHEDIR.TAG")) else { return [] }
+            var bytes = sizeOf(dir)
+            var out: [Finding] = []
+            let old = IncrementalCaches.eligible(shared: dir, home: home, runner: runner, now: now)
+            let oldBytes = old.isEmpty ? 0 : IncrementalCaches.freeable(old)
+            if !old.isEmpty && oldBytes >= minBytes {
+                bytes = max(0, bytes - oldBytes)
+                out.append(Finding(area: .hidden, category: Category.oldIncremental, title: "\(dir.lastPathComponent) 旧增量编译缓存 · \(old.count) 份",
+                                   detail: "各个工作目录编译时留下的，6 小时以上没编译过、现在没在编译；删了那些工作目录下次编译慢一点",
+                                   paths: old.map(\.path), bytes: oldBytes, risk: .safe, suggested: true, cleanup: .remove))
+            }
+            if bytes < minBytes { return out }
+            let built = Self.sharedLastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
+            return [Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent)（共用）",
+                            detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全" + (out.isEmpty ? "" : "（旧增量缓存另列）"),
+                            paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)] + out
         }
+    }
+
+    /// 共用目录最后一次编译：看各配置的 `deps/`（真正的编译产物），不看增量缓存外层目录——清理旧增量缓存会刷新它的时间（issue #49）。
+    /// 每一层都不跟链接；一个 `deps/` 都没有时为 nil（显示「日期不明」），不退回去看整个目录
+    static func sharedLastBuilt(_ dir: URL) -> Date? {
+        func subdirs(_ u: URL) -> [URL] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: u.path)) ?? []).filter { safeName($0) }
+                .map { u.appendingPathComponent($0) }.filter { TempProfiles.isDir($0) }
+        }
+        let deps = subdirs(dir).flatMap { p in [p.appendingPathComponent("deps")] + subdirs(p).map { $0.appendingPathComponent("deps") } }
+            .filter { TempProfiles.isDir($0) }
+        return deps.compactMap { latestModification($0, depth: 1) }.max()
     }
 
     public func scan() -> [Finding] {

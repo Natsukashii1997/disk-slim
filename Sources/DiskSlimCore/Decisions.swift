@@ -86,6 +86,11 @@ public func applyDecisions(_ findings: [Finding], _ decisions: Decisions) -> [Fi
 }
 
 extension Finding {
-    /// 按路径认一项（「保留」「下周再问」用）
-    public var pathKey: String { paths.joined(separator: "\n") }
+    /// 按路径认一项（「保留」「下周再问」用）。共用编译目录的旧增量缓存按共用目录认：组里多一份少一份都还是同一项（issue #49）
+    public var pathKey: String {
+        if kind == .incrementalCache, let first = paths.first, let shared = IncrementalCaches.sharedDir(of: first) {
+            return Category.oldIncremental + "|" + shared
+        }
+        return paths.joined(separator: "\n")
+    }
 }

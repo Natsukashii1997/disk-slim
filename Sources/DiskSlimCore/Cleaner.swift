@@ -128,6 +128,8 @@ public struct Cleaner {
 
     /// 只给测试用：删临时配置时逐项删之前调一下（第 4 轮审查 P3-1：不用全局变量）
     var beforeRemovingTempItem: TempProfiles.RemovalHook?
+    /// 删旧增量缓存时逐项删之前调一下（只给测试用）
+    var beforeRemovingCacheItem: TempProfiles.RemovalHook?
 
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
                 log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
@@ -263,6 +265,9 @@ public struct Cleaner {
         case .remove where f.kind == .tempProfile:
             return cleanTempProfiles(urls, meter: meter, result: { result($0, $1, freedBytes: $2) })
 
+        case .remove where f.kind == .incrementalCache:
+            return cleanIncremental(urls, result: { result($0, $1, freedBytes: $2) })
+
         case .remove:
             let existing = urls.filter { fm.fileExists(atPath: $0.path) }
             if existing.isEmpty { return result(.skipped, "已经不在了") }
@@ -325,6 +330,45 @@ public struct Cleaner {
         case .none:
             return result(.failed, "这一项没有清理方式")
         }
+    }
+
+    /// 共用编译目录里的旧增量缓存（issue #49）：每一份从根目录起按句柄打开，拿住 rustc 的锁、再读一遍清单，
+    /// 把旧会话挪进暂存目录 `deleting/增量缓存` 核对无误后再删（规则在 `IncrementalCaches.remove`）。
+    /// 不进废纸篓（可再生）；释放量按删完后链接数真成了 0 的文件算。打开的文件每 32 份重查一次
+    private func cleanIncremental(_ urls: [URL], result: (Outcome, String, Int64) -> ItemResult) -> ItemResult {
+        let stage = IncrementalCaches.openStage(staging)
+        guard stage >= 0 else { return result(.skipped, "暂存目录用不了（不存在建不出来、是链接或别人能写），这次不删", 0) }
+        defer { close(stage) }
+        var freed: Int64 = 0, removed = 0, kept = 0, partial = 0, partialClean = 0, deleteFailed = 0, otherVolume = 0
+        var open: [String]?
+        for (i, u) in urls.enumerated() {
+            if i % 32 == 0 { open = TempProfiles.openFiles(runner) }
+            guard let open else { kept += urls.count - i; break }
+            switch IncrementalCaches.remove(u, home: safety.home, stageFD: stage, deleting: staging, open: open, now: Date(),
+                                            hook: beforeRemovingCacheItem, freed: &freed) {
+            case .removed: removed += 1
+            case .kept: kept += 1
+            case .partial: partial += 1
+            case .partialClean: partialClean += 1
+            case .deleteFailed: deleteFailed += 1
+            case .otherVolume: otherVolume += 1
+            }
+        }
+        var rest = kept > 0 ? "，\(kept) 份扫描后又用上了、查不到有没有在用或打不开，没删" : ""
+        if otherVolume > 0 { rest += "，\(otherVolume) 份和本应用的数据不在同一个磁盘上，没删" }
+        if partialClean > 0 { rest += "，\(partialClean) 份只删了一部分，其余会话核对时有变化、已原样放回" }
+        if partial == 0 && deleteFailed > 0 {
+            return result(.failed, (removed > 0 ? "删了 \(removed) 份；" : "") + "\(deleteFailed) 份里有会话删不掉（文件删除被拒绝），删不掉的会话已原样放回" + rest, freed)
+        }
+        if partial > 0 {
+            if deleteFailed > 0 { rest += "，\(deleteFailed) 份里有会话删不掉、删不掉的会话已原样放回" }
+            return result(.failed, "删了 \(removed) 份；\(partial) 份删到一半停下（里面有东西被换过或删不掉）。已经挪走的部分留在 \(staging.path)/\(IncrementalCaches.stageName) 里名字以「没删完-」或「删除中-」开头的目录和文件，要人看一眼；还没挪走的会话留在原处" + rest, freed)
+        }
+        if removed == 0 && partialClean == 0 {
+            if otherVolume == urls.count { return result(.skipped, "缓存和本应用的数据不在同一个磁盘上，这一类删不了", 0) }
+            return result(.skipped, "一份也没删" + rest, 0)
+        }
+        return result(.done, "已删除（可再生，不能撤销）" + rest, freed)
     }
 
     /// 一份一份交给 Codex 自己的命令删；连着三份不成就停，不硬删文件

@@ -97,7 +97,8 @@ public enum Usage {
         if let trash = r.trashBytes { parts[Usage.trash] = trash }
         // 子任务记录已经算在「Codex 对话记录」里，不重复记。清单外的大目录不进每日记录：哪天单列、哪天并进上一级会变，拿来比会报出假涨跌。谁涨了看盘点（`InventoryRules.growth`）
         // 共用编译中间产物（issue #42）也不进：它的涨幅由全盘盘点报，两边都记会同一份涨幅报两次（审查 #42 第 7 轮 P2）
-        for f in r.findings where f.area == .hidden && f.kind != .bulk && f.kind != .codexSubtasks && f.category != Category.sharedBuild {
+        for f in r.findings where f.area == .hidden && f.kind != .bulk && f.kind != .codexSubtasks && f.category != Category.sharedBuild
+            && f.kind != .incrementalCache { // 旧增量缓存是共用目录的一部分，过了 6 小时就算进来，按它算涨幅是假的（issue #49）
             parts[partName(f), default: 0] += f.bytes
         }
         return UsageSample(at: r.scannedAt, totalBytes: disk.totalBytes, freeBytes: disk.availableBytes, parts: parts, version: version)

@@ -87,7 +87,7 @@ public enum TempProfiles {
     }
 
     /// 目录是哪一个（设备号 + 节点号）：挪走前后对一下，确认挪走的就是刚检查过的那个
-    struct Identity: Equatable { let dev: Int32; let ino: UInt64 }
+    struct Identity: Hashable { let dev: Int32; let ino: UInt64 }
     static func identity(_ url: URL) -> Identity? {
         var st = stat()
         guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
