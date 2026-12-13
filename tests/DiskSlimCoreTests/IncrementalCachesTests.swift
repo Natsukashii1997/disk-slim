@@ -4,6 +4,7 @@ import Testing
 
 /// 共用编译目录里 rustc 的旧增量编译缓存（issue #49）：6 小时以上没编译过、没在用、锁拿得到的才删，按句柄删、只删列目录时记下的
 @Suite struct IncrementalCachesTests {
+    let S = "s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8"
     let t = TempDir()
     var home: URL { t.url }
     var work: URL { t.url.appendingPathComponent("work") }
@@ -61,6 +62,17 @@ import Testing
         try #require(fd >= 0)
         try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
         return fd
+    }
+
+    /// 外层 `<crate>-<hash>` 还在、里面空了
+    func onlyShell(_ crate: URL) -> Bool {
+        (try? FileManager.default.contentsOfDirectory(atPath: crate.path))?.isEmpty == true
+    }
+
+    /// 暂存目录里留给人看的「没删完-…」
+    func unfinished() -> [String] {
+        let stage = home.appendingPathComponent("Library/Application Support/disk-slim/deleting/增量缓存")
+        return ((try? FileManager.default.contentsOfDirectory(atPath: stage.path)) ?? []).filter { $0.hasPrefix("没删完-") }
     }
 
     // MARK: 认不认
@@ -187,6 +199,101 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: a.path))
     }
 
+    @Test func 缺锁的会话_会话里有子目录_都不认() throws {
+        // 审查 #49 第 1 轮 P1-01：名字像会话但没有锁、会话里多一层目录（深处刚写过）
+        let a = cache(hours: 9, base: Date())
+        try FileManager.default.removeItem(at: a.appendingPathComponent("s-hp184a0xy0-007ia5l.lock"))
+        #expect(old(scan(at: Date())) == nil)
+        var r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        let b = cache("agent_hud_host-2v8yqqk5oh8uw", hours: 9, base: Date())
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_host-2v8yqqk5oh8uw/\(S)/data/diary.pdf", modified: Date())
+        t.setModified(b.appendingPathComponent("\(S)/data"), Date().addingTimeInterval(-9 * 3600))
+        t.setModified(b.appendingPathComponent(S), Date().addingTimeInterval(-9 * 3600))
+        #expect(old(scan(at: Date())) == nil)
+        r = try #require(cleaner().clean([item([b.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: b.appendingPathComponent("\(S)/data/diary.pdf").path))
+    }
+
+    @Test func 删的时候整份被挪出共用目录_不再往下删() throws {
+        // 审查 #49 第 1 轮 P1-03：手里的句柄跟着目录走了
+        let a = cache(hours: 9, base: Date())
+        let t2 = TempDir()
+        let moved = t2.url.appendingPathComponent("keep")
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, _ in try? FileManager.default.moveItem(at: a, to: moved) }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome != .done, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(S)/x.o").path))
+    }
+
+    @Test func 核对后会话里多了文件_不删_留给人看() throws {
+        // 审查 #49 第 1 轮 P1-03：检查后新加的文件不能跟着删
+        let a = cache(hours: 9, base: Date())
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, _ in
+            FileManager.default.createFile(atPath: a.appendingPathComponent("\(S)/new.txt").path, contents: Data("x".utf8))
+        }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome == .failed, "\(r.message)")
+        let left = unfinished()
+        #expect(left.count == 1, "\(left)")
+        let stage = home.appendingPathComponent("Library/Application Support/disk-slim/deleting/增量缓存")
+        #expect(FileManager.default.fileExists(atPath: stage.appendingPathComponent("\(left.first ?? "")/new.txt").path))
+        #expect(FileManager.default.fileExists(atPath: stage.appendingPathComponent("\(left.first ?? "")/x.o").path))
+    }
+
+    @Test func 选过留着的_组里多一份少一份还是留着() throws {
+        // 审查 #49 第 1 轮 P1-05：按整组路径记，成员一变就认不出来了
+        cache(hours: 9)
+        cache("agent_hud_host-2v8yqqk5oh8uw", hours: 9)
+        let first = try #require(old(scan()))
+        var d = Decisions()
+        d.kept[first.pathKey] = Kept(at: now, bytes: first.bytes)
+        cache("agent_hud_l10n-1aaaaaaaaaaaa", hours: 9)
+        let more = try #require(old(scan()))
+        #expect(more.paths.count == 3)
+        #expect(d.isKept(more), "多了一份")
+        try FileManager.default.removeItem(at: incremental.appendingPathComponent("agent_hud_l10n-1aaaaaaaaaaaa"))
+        try FileManager.default.removeItem(at: incremental.appendingPathComponent("agent_hud_host-2v8yqqk5oh8uw"))
+        let fewer = try #require(old(scan()))
+        #expect(fewer.paths.count == 1 && d.isKept(fewer), "少了一份")
+        #expect(Alerts.autoCleanPicks(applyDecisions([fewer], d)).isEmpty)
+    }
+
+    @Test func 每日涨幅不算旧增量缓存() throws {
+        // 审查 #49 第 1 轮 P2-04：份数一变标题就变，过了 6 小时也会凭空「涨」
+        cache(hours: 9)
+        let f = try #require(old(scan()))
+        let r = ScanReport(scannedAt: now, seconds: 0, disk: DiskStatus(totalBytes: 100, availableBytes: 50), findings: [f],
+                           downloadsBytes: nil, trashBytes: nil, needsAccess: [])
+        let parts = try #require(Usage.sample(from: r)).parts
+        #expect(!parts.keys.contains { $0.contains("增量") }, "\(parts)")
+    }
+
+    @Test func 外层目录留着_以免撞上刚开始的编译() throws {
+        // 审查 #49 第 1 轮 P1-06
+        let a = cache(hours: 9, base: Date())
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .done, "\(r.message)")
+        #expect(onlyShell(a))
+    }
+
+    @Test func 暂存目录别人能写或是链接_不删() throws {
+        let a = cache(hours: 9, base: Date())
+        let stage = t.dir("Library/Application Support/disk-slim/deleting/增量缓存")
+        chmod(stage.path, 0o777)
+        var r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        try FileManager.default.removeItem(at: stage)
+        let t2 = TempDir()
+        try FileManager.default.createSymbolicLink(atPath: stage.path, withDestinationPath: t2.url.path)
+        r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/x.o").path))
+    }
+
     // MARK: 安全检查
 
     @Test func 安全检查只放行共用目录里incremental下的缓存() throws {
@@ -220,7 +327,7 @@ import Testing
         #expect(found.bytes < 2 << 20, "估算只算删了能腾出来的：\(found.bytes)")
         let r = try #require(cleaner().clean([found]).items.first)
         #expect(r.outcome == .done, "\(r.message)")
-        #expect(!FileManager.default.fileExists(atPath: a.path))
+        #expect(onlyShell(a), "外层目录留着，里面的会话和锁都删了")
         #expect(FileManager.default.fileExists(atPath: keep.path))
         #expect(FileManager.default.fileExists(atPath: deps.path), "deps 里的那份还在")
         #expect(r.freedBytes >= 1 << 20 && r.freedBytes < 2 << 20, "只算 dep-graph.bin 那 1 MB：\(r.freedBytes)")
@@ -301,6 +408,6 @@ import Testing
         #expect(found.count == 1 && found.first?.paths == [a.path])
         let batch = s.cleaner(sandbox: true).clean(found)
         #expect(batch.items.first?.outcome == .done, "\(batch.items.first?.message ?? "")")
-        #expect(!FileManager.default.fileExists(atPath: a.path))
+        #expect(onlyShell(a))
     }
 }
