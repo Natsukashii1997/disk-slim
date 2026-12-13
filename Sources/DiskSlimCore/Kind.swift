@@ -33,6 +33,7 @@ public enum Category {
     public static let codexSubtasks = "Codex 子任务记录"
     /// 临时目录里截图、测试脚本留下的浏览器配置目录（issue #45）
     public static let tempProfile = "测试浏览器留下的临时配置"
+    public static let oldIncremental = "共用编译目录里的旧增量缓存"
     public static let swap = "内存借走的硬盘"
     public static let bulk = "清单外的大目录"
 }
@@ -47,6 +48,8 @@ extension Finding {
         case projectBuild
         case packageCache, appCache, appLog, testBrowser, backup, vm, records
         case oldCopies, archive, codexSubtasks, swap, bulk, tempProfile
+        /// 共用编译目录里 6 小时以上没编译过的增量缓存（issue #49）
+        case incrementalCache
         case other
     }
 
@@ -67,6 +70,7 @@ extension Finding {
         case Category.swap: .swap
         case Category.bulk: .bulk
         case Category.tempProfile: .tempProfile
+        case Category.oldIncremental: .incrementalCache
         case Category.testBrowser: .testBrowser
         case Category.backup: .backup
         case Category.vm: .vm
@@ -108,7 +112,7 @@ public func pickedLabel(_ f: Finding) -> String {
         }
     }
     return switch f.kind {
-    case .worktreeBuild, .projectBuild: "AI 写代码编出来的文件"
+    case .worktreeBuild, .projectBuild, .incrementalCache: "AI 写代码编出来的文件"
     case .backup: "Codex 旧备份"
     case .packageCache: "下载缓存"
     default: f.category

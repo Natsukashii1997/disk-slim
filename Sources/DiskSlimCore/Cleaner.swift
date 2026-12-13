@@ -128,6 +128,8 @@ public struct Cleaner {
 
     /// 只给测试用：删临时配置时逐项删之前调一下（第 4 轮审查 P3-1：不用全局变量）
     var beforeRemovingTempItem: TempProfiles.RemovalHook?
+    /// 删旧增量缓存时逐项删之前调一下（只给测试用）
+    var beforeRemovingCacheItem: TempProfiles.RemovalHook?
 
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
                 log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
@@ -263,6 +265,9 @@ public struct Cleaner {
         case .remove where f.kind == .tempProfile:
             return cleanTempProfiles(urls, meter: meter, result: { result($0, $1, freedBytes: $2) })
 
+        case .remove where f.kind == .incrementalCache:
+            return cleanIncremental(urls, result: { result($0, $1, freedBytes: $2) })
+
         case .remove:
             let existing = urls.filter { fm.fileExists(atPath: $0.path) }
             if existing.isEmpty { return result(.skipped, "已经不在了") }
@@ -325,6 +330,30 @@ public struct Cleaner {
         case .none:
             return result(.failed, "这一项没有清理方式")
         }
+    }
+
+    /// 共用编译目录里的旧增量缓存（issue #49）：每一份从主目录起按句柄打开到 `incremental`，拿住 rustc 的锁、再核一遍才删。
+    /// 删了的不进废纸篓（可再生）；释放量按真正腾出来的算，和别处还有硬链接的文件不算
+    private func cleanIncremental(_ urls: [URL], result: (Outcome, String, Int64) -> ItemResult) -> ItemResult {
+        guard let open = TempProfiles.openFiles(runner) else { return result(.skipped, "查不到有没有程序在用，这次不删", 0) }
+        var freed: Int64 = 0, removed = 0, kept = 0, partial: [String] = []
+        for u in urls {
+            guard IncrementalCaches.allows(u.path, home: safety.home) else { kept += 1; continue }
+            let parent = IncrementalCaches.openParent(u, home: safety.home)
+            guard parent >= 0 else { kept += 1; continue }
+            defer { close(parent) }
+            switch IncrementalCaches.remove(at: parent, u.lastPathComponent, path: u, open: open, now: Date(),
+                                            hook: beforeRemovingCacheItem, freed: &freed) {
+            case .removed: removed += 1
+            case .kept: kept += 1
+            case .partial: partial.append(u.lastPathComponent)
+            }
+        }
+        if !partial.isEmpty {
+            return result(.failed, "没删完 \(partial.count) 份（里面有东西被换过或删不掉，留着没动）\(removed > 0 ? "，删了 \(removed) 份" : "")", freed)
+        }
+        if removed == 0 { return result(.skipped, "扫描后又编译过、正在编译或有程序打开着，这次不删", 0) }
+        return result(.done, "已删除（可再生，不能撤销）" + (kept > 0 ? "，\(kept) 份扫描后又用上了没删" : ""), freed)
     }
 
     /// 一份一份交给 Codex 自己的命令删；连着三份不成就停，不硬删文件

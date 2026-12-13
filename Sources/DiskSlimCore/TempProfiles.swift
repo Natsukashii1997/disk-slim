@@ -87,7 +87,7 @@ public enum TempProfiles {
     }
 
     /// 目录是哪一个（设备号 + 节点号）：挪走前后对一下，确认挪走的就是刚检查过的那个
-    struct Identity: Equatable { let dev: Int32; let ino: UInt64 }
+    struct Identity: Hashable { let dev: Int32; let ino: UInt64 }
     static func identity(_ url: URL) -> Identity? {
         var st = stat()
         guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
@@ -175,14 +175,16 @@ public enum TempProfiles {
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         guard identity(fd: fd) == expect, looksLikeProfile(fd: fd) else { close(fd); return false }
-        let ok = removeContents(fd, dev: expect.dev, hook: hook)
+        var freed: Int64 = 0
+        let ok = removeContents(fd, dev: expect.dev, hook: hook, freed: &freed)
         close(fd)
         return ok && identity(at: parentFD, name) == expect && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
     }
 
     /// 删掉目录句柄 fd 里的全部内容。每一项按读目录时记下的节点号认：删之前对不上（被换过）、
-    /// 不在同一个卷上的不碰；子目录按句柄打开、不跟链接，打开后再认一次。读目录中途出错，这一层一项都不删
-    private static func removeContents(_ fd: Int32, dev: Int32, hook: RemovalHook?) -> Bool {
+    /// 不在同一个卷上的不碰；子目录按句柄打开、不跟链接，打开后再认一次。读目录中途出错，这一层一项都不删。
+    /// freed 加上真正腾出来的空间：删掉的目录，和删的那一刻已经没有别的硬链接的文件（共用编译目录的旧增量缓存也用，issue #49）
+    static func removeContents(_ fd: Int32, dev: Int32, hook: RemovalHook?, freed: inout Int64) -> Bool {
         var st = stat()
         if fstat(fd, &st) == 0, st.st_mode & S_IRWXU != S_IRWXU { fchmod(fd, (st.st_mode & 0o7777) | S_IRWXU) }
         let listing = dup(fd)
@@ -208,7 +210,7 @@ public enum TempProfiles {
             var item = stat()
             guard fstatat(fd, name, &item, AT_SYMLINK_NOFOLLOW) == 0, item.st_ino == entry.ino, item.st_dev == dev else { ok = false; continue }
             if (item.st_mode & S_IFMT) != S_IFDIR {
-                if unlinkat(fd, name, 0) != 0 { ok = false }
+                if unlinkat(fd, name, 0) != 0 { ok = false } else if item.st_nlink <= 1 { freed += Int64(item.st_blocks) * 512 }
                 continue
             }
             if item.st_mode & S_IRWXU != S_IRWXU { fchmodat(fd, name, (item.st_mode & 0o7777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) }
@@ -216,9 +218,13 @@ public enum TempProfiles {
             guard sub >= 0 else { ok = false; continue }
             var opened = stat()
             guard fstat(sub, &opened) == 0, opened.st_ino == entry.ino, opened.st_dev == dev else { close(sub); ok = false; continue }
-            let inner = removeContents(sub, dev: dev, hook: hook)
+            let inner = removeContents(sub, dev: dev, hook: hook, freed: &freed)
             close(sub)
-            if !inner || identity(at: fd, String(cString: name)) != Identity(dev: dev, ino: entry.ino) || unlinkat(fd, name, AT_REMOVEDIR) != 0 { ok = false }
+            if !inner || identity(at: fd, String(cString: name)) != Identity(dev: dev, ino: entry.ino) || unlinkat(fd, name, AT_REMOVEDIR) != 0 {
+                ok = false
+            } else {
+                freed += Int64(opened.st_blocks) * 512
+            }
         }
         return ok
     }
