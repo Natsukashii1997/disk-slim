@@ -199,6 +199,22 @@
 - 证据：`evidence/2026-12-12-100x-audit/`（`urlcache-output.txt` 复现；`sandbox-clean-7d2eacd/` 修好后记录差、`df` 差、报称释放三个数对上）。issue #38，PR #39。
 - 升级：〔机检〕`同一个URL写盘后再读_可用空间要变`（读真实磁盘，改之前红）。
 
+## L-22 装机后用 `.build/release/diskslim` 核对新功能，拿到的是旧版本：`install.sh` 只编应用、不编命令行（2026-12-13）
+
+- 现象：PR #50 合并装机后，用 `.build/release/diskslim scan --json` 只读扫描，新加的「旧增量编译缓存」一项也没有；真机明明有 18 份闲了 7 个多小时的旧缓存。差点误判成新代码在真机上不生效。
+- 根因：`scripts/install.sh` → `scripts/bundle.sh` 只编 `DiskSlimApp`，`.build/release/diskslim` 还是 12-12 22:23 编的旧版本，不含新功能。`doctor` 报的「已装版本」是应用包里写的提交号，不代表命令行程序也是新的。
+- 正确做法：装机后要用命令行核对，先 `swift build -c release --product diskslim`，再用 `ls -la .build/release/diskslim` 看时间晚于合并提交。新功能核不出来时，先查用的程序是不是新编的，再查代码。
+- 证据：`evidence/2026-12-13-incremental/scan-after-install.json`（重编后列出「postpane 旧增量编译缓存 · 18 份」，894 MB）。PR #50。
+- 升级：〔提醒〕未升级。
+
+## L-23 直接运行应用本体加参数查版本，会再起一个应用实例（2026-12-13）
+
+- 现象：用 `/Applications/DiskSlim.app/Contents/MacOS/DiskSlimApp --version` 查版本，应用不认这个参数，照常启动了第二个实例，和原来在跑的那个同时开着。
+- 根因：应用只认得 `--snapshot`、`--test-notify` 这几种参数，其余参数一律当正常启动处理。两个实例会同时做每 5 分钟的检查和自动清理。
+- 正确做法：查已装版本用 `.build/release/diskslim doctor`（读应用包里写的提交号，只读）。误开后结束新起的那个进程，用操作记录核对两个实例同时在跑期间有没有发生清理。
+- 证据：12-13 当时误开的进程是 54041，已结束；原实例 89947 没动。操作记录最后一批在误开之前，那段时间没有清理。未另存证据文件。
+- 升级：〔提醒〕未升级。
+
 ---
 
 格式：
