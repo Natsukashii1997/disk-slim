@@ -331,7 +331,9 @@ public enum IncrementalCaches {
         return a == b
     }
 
-    enum Removal: Equatable { case removed, kept, partial, otherVolume }
+    /// 一份缓存的结果。partial：删了一部分、暂存目录里留了东西要人看；partialClean：删了一部分、其余原样放回，暂存目录没留东西；
+    /// deleteFailed：核对都过了、删第一个文件就失败，已原样放回（不是「又用上了」，要报失败）
+    enum Removal: Equatable { case removed, kept, partial, partialClean, deleteFailed, otherVolume }
 
     /// 删掉 path 这一份缓存里的旧会话（外层目录留着）。stageFD：`openStage` 给的暂存目录，deleting：它所在的 `deleting/`。
     /// freed 加上真正腾出来的空间：删掉的目录，和删完以后链接数真的成了 0 的文件
@@ -367,12 +369,20 @@ public enum IncrementalCaches {
             let staged = deletingPrefix + UUID().uuidString
             guard renameatx_np(fd, s.name, stageFD, staged, UInt32(RENAME_EXCL)) == 0 else { return touched ? .partial : .kept }
             touched = true
-            switch removeStaged(stageFD, staged, s, dev: id.dev, freed: &freed) {
+            let result = removeStaged(stageFD, staged, s, dev: id.dev, freed: &freed)
+            switch result {
             case .done: break
-            case .untouched:
-                // 一个文件都还没删：原样放回去（排他，原位置得空着、这一份还在原处），锁和会话照旧成对，下次还能认（第 3 轮 P2-02）
+            case .untouched, .deleteFailed:
+                // 一个文件都还没删：原样放回去，锁和会话照旧成对，下次还能认（第 3 轮 P2-02）。放回前确认这一份还在原处、
+                // 原来那把锁还在原名下（空的、节点号没变），否则留在暂存目录给人看（第 4 轮 P2-01）
+                var lk = stat()
                 if samePlace(inc, openChain(home: home, incRel)), TempProfiles.identity(at: inc, name) == id,
-                   renameatx_np(stageFD, staged, fd, s.name, UInt32(RENAME_EXCL)) == 0 { return s == snap.sessions.first ? .kept : .partial }
+                   fstatat(fd, s.lock, &lk, AT_SYMLINK_NOFOLLOW) == 0, lk.st_ino == s.lockIno, lk.st_dev == id.dev,
+                   (lk.st_mode & S_IFMT) == S_IFREG, lk.st_size == 0,
+                   renameatx_np(stageFD, staged, fd, s.name, UInt32(RENAME_EXCL)) == 0 {
+                    if s != snap.sessions.first { return .partialClean }
+                    return result == .deleteFailed ? .deleteFailed : .kept
+                }
                 _ = renameatx_np(stageFD, staged, stageFD, unfinishedPrefix + String(staged.dropFirst(deletingPrefix.count)), UInt32(RENAME_EXCL))
                 return .partial
             case .partial:
@@ -395,7 +405,8 @@ public enum IncrementalCaches {
     /// 删暂存目录里挪进来的一个会话：挪进来的正是清单里那个目录，里面的文件一项不多一项不少，名字、节点号、大小、修改时间都对，
     /// 才逐个删。每个文件先按句柄打开再核一遍，删完看它的链接数，真成了 0 才算腾出空间。
     /// 暂存目录只有自己能写；按名字删和打开核对之间理论上仍有空隙，只有本用户的程序钻进这个私有目录才碰得到
-    enum Staged { case done, untouched, partial }
+    /// done：删完；untouched：核对没过、一个没删；deleteFailed：核对都过了、删第一个就失败；partial：删了一部分
+    enum Staged { case done, untouched, deleteFailed, partial }
 
     private static func removeStaged(_ stageFD: Int32, _ staged: String, _ s: Session, dev: Int32, freed: inout Int64) -> Staged {
         let dir = openAt(stageFD, staged)
@@ -419,7 +430,7 @@ public enum IncrementalCaches {
             guard fstat(ffd, &st) == 0, st.st_ino == f.ino, Int64(st.st_size) == f.size, timespecKey(st.st_mtimespec) == f.mtime else {
                 return deleted ? .partial : .untouched
             }
-            guard unlinkat(dir, f.name, 0) == 0 else { return deleted ? .partial : .untouched }
+            guard unlinkat(dir, f.name, 0) == 0 else { return deleted ? .partial : .deleteFailed }
             deleted = true
             if fstat(ffd, &st) == 0, st.st_nlink == 0 { freed += Int64(st.st_blocks) * 512 }
         }

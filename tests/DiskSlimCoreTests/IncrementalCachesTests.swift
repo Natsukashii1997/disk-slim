@@ -427,6 +427,66 @@ import Testing
         #expect(r.outcome == .skipped && r.message.contains("1 份"), "\(r.message)")
     }
 
+    @Test func 放回前原来的锁不在了_留给人看不放回() throws {
+        // 审查 #49 第 4 轮 P2-01：放回一个没有锁的会话，下次整份认不出来
+        let a = cache(hours: 9, base: Date())
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, _ in
+            let h = FileHandle(forWritingAtPath: a.appendingPathComponent("\(self.S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path)!
+            h.seekToEndOfFile(); h.write(Data("more".utf8)); try? h.close()
+            try? FileManager.default.moveItem(at: a.appendingPathComponent("s-hp184a0xy0-007ia5l.lock"), to: a.appendingPathComponent("s-hp184a0xy0-007ia5m.lock"))
+        }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome == .failed, "\(r.message)")
+        #expect(unfinished().count == 1)
+        #expect(!FileManager.default.fileExists(atPath: a.appendingPathComponent(S).path))
+    }
+
+    @Test func 删第一个文件就失败_原样放回并报失败() throws {
+        // 审查 #49 第 4 轮 P2-02：真删不掉不能记成「又用上了」
+        let a = cache(hours: 9, base: Date())
+        let o = a.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o")
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, _ in _ = chflags(o.path, UInt32(UF_IMMUTABLE)) }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        _ = chflags(o.path, 0)
+        #expect(r.outcome == .failed && r.message.contains("已原样放回"), "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: o.path))
+        #expect(unfinished().isEmpty)
+    }
+
+    @Test func 两个会话一个删完一个放回_不让人去看暂存目录() throws {
+        // 审查 #49 第 4 轮 P3-01
+        let a = cache(hours: 9, base: Date())
+        let second = "s-hp185aaaaa-007ia5m-2shg5fji7orhd2tdnfyp7e5k9"
+        let old9 = Date().addingTimeInterval(-9 * 3600)
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(second)/dep-graph.bin", modified: old9)
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp185aaaaa-007ia5m.lock", bytes: 0, modified: old9)
+        t.setModified(a.appendingPathComponent(second), old9); t.setModified(a, old9)
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, name in
+            guard name == second else { return }
+            FileManager.default.createFile(atPath: a.appendingPathComponent("\(second)/new.txt").path, contents: Data("x".utf8))
+        }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome == .done && r.message.contains("已原样放回") && !r.message.contains("要人看"), "\(r.message)")
+        #expect(!FileManager.default.fileExists(atPath: a.appendingPathComponent(S).path))
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(second)/new.txt").path))
+        #expect(unfinished().isEmpty)
+    }
+
+    @Test func 清理后共用目录的最后编译仍按编译产物算() throws {
+        // 审查 #49 第 4 轮 P3-02：清理会刷新增量缓存外层目录的时间
+        let a = cache(hours: 9, base: Date())
+        let built = Date().addingTimeInterval(-10 * 86_400)
+        t.file(".cargo/build/postpane/debug/deps/libfoo.rlib", modified: built)
+        t.setModified(shared.appendingPathComponent("debug/deps"), built)
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .done, "\(r.message)")
+        let whole = try #require(scan(at: Date()).first { $0.category == Category.sharedBuild })
+        #expect(whole.detail.contains(BeijingTime.monthDay(built)), "\(whole.detail)")
+    }
+
     // MARK: 安全检查
 
     @Test func 安全检查只放行共用目录里incremental下的缓存() throws {

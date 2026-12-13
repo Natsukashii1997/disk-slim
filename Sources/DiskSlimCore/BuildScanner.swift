@@ -91,11 +91,24 @@ public struct BuildScanner {
                                    paths: old.map(\.path), bytes: oldBytes, risk: .safe, suggested: true, cleanup: .remove))
             }
             if bytes < minBytes { return out }
-            let built = WorktreeScanner.lastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
+            let built = Self.sharedLastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
             return [Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent)（共用）",
                             detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全" + (out.isEmpty ? "" : "（旧增量缓存另列）"),
                             paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)] + out
         }
+    }
+
+    /// 共用目录最后一次编译：看各配置的 `deps/`（真正的编译产物），不看增量缓存外层目录——清理旧增量缓存会刷新它的时间（issue #49）。
+    /// 一个 `deps/` 都没有时退回整个目录往下五层
+    static func sharedLastBuilt(_ dir: URL) -> Date? {
+        let fm = FileManager.default
+        func subdirs(_ u: URL) -> [URL] {
+            ((try? fm.contentsOfDirectory(atPath: u.path)) ?? []).filter { safeName($0) }.map { u.appendingPathComponent($0) }
+        }
+        let deps = subdirs(dir).flatMap { p in [p.appendingPathComponent("deps")] + subdirs(p).map { $0.appendingPathComponent("deps") } }
+            .filter { TempProfiles.isDir($0) }
+        if deps.isEmpty { return WorktreeScanner.lastBuilt(dir) }
+        return deps.compactMap { latestModification($0, depth: 1) }.max()
     }
 
     public func scan() -> [Finding] {
