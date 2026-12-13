@@ -99,15 +99,14 @@ public struct BuildScanner {
     }
 
     /// 共用目录最后一次编译：看各配置的 `deps/`（真正的编译产物），不看增量缓存外层目录——清理旧增量缓存会刷新它的时间（issue #49）。
-    /// 一个 `deps/` 都没有时退回整个目录往下五层
+    /// 每一层都不跟链接；一个 `deps/` 都没有时为 nil（显示「日期不明」），不退回去看整个目录
     static func sharedLastBuilt(_ dir: URL) -> Date? {
-        let fm = FileManager.default
         func subdirs(_ u: URL) -> [URL] {
-            ((try? fm.contentsOfDirectory(atPath: u.path)) ?? []).filter { safeName($0) }.map { u.appendingPathComponent($0) }
+            ((try? FileManager.default.contentsOfDirectory(atPath: u.path)) ?? []).filter { safeName($0) }
+                .map { u.appendingPathComponent($0) }.filter { TempProfiles.isDir($0) }
         }
         let deps = subdirs(dir).flatMap { p in [p.appendingPathComponent("deps")] + subdirs(p).map { $0.appendingPathComponent("deps") } }
             .filter { TempProfiles.isDir($0) }
-        if deps.isEmpty { return WorktreeScanner.lastBuilt(dir) }
         return deps.compactMap { latestModification($0, depth: 1) }.max()
     }
 

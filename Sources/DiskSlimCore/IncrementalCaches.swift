@@ -380,8 +380,9 @@ public enum IncrementalCaches {
                    fstatat(fd, s.lock, &lk, AT_SYMLINK_NOFOLLOW) == 0, lk.st_ino == s.lockIno, lk.st_dev == id.dev,
                    (lk.st_mode & S_IFMT) == S_IFREG, lk.st_size == 0,
                    renameatx_np(stageFD, staged, fd, s.name, UInt32(RENAME_EXCL)) == 0 {
-                    if s != snap.sessions.first { return .partialClean }
-                    return result == .deleteFailed ? .deleteFailed : .kept
+                    // 真删不掉的照实报失败，哪怕前面的会话已经删了（第 5 轮 P2-01）
+                    if result == .deleteFailed { return .deleteFailed }
+                    return s == snap.sessions.first ? .kept : .partialClean
                 }
                 _ = renameatx_np(stageFD, staged, stageFD, unfinishedPrefix + String(staged.dropFirst(deletingPrefix.count)), UInt32(RENAME_EXCL))
                 return .partial

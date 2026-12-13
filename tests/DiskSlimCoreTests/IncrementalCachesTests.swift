@@ -487,6 +487,39 @@ import Testing
         #expect(whole.detail.contains(BeijingTime.monthDay(built)), "\(whole.detail)")
     }
 
+    @Test func 后一个会话删不掉_放回后整项报失败() throws {
+        // 审查 #49 第 5 轮 P2-01
+        let a = cache(hours: 9, base: Date())
+        let second = "s-hp185aaaaa-007ia5m-2shg5fji7orhd2tdnfyp7e5k9"
+        let old9 = Date().addingTimeInterval(-9 * 3600)
+        let g = t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(second)/dep-graph.bin", modified: old9)
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp185aaaaa-007ia5m.lock", bytes: 0, modified: old9)
+        t.setModified(a.appendingPathComponent(second), old9); t.setModified(a, old9)
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, name in if name == second { _ = chflags(g.path, UInt32(UF_IMMUTABLE)) } }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        _ = chflags(g.path, 0)
+        #expect(r.outcome == .failed && r.message.contains("已原样放回") && !r.message.contains("要人看"), "\(r.message)")
+        #expect(r.freedBytes > 0, "第一个会话删掉的照算")
+        #expect(!FileManager.default.fileExists(atPath: a.appendingPathComponent(S).path))
+        #expect(FileManager.default.fileExists(atPath: g.path))
+        #expect(unfinished().isEmpty)
+    }
+
+    @Test func 最后编译不跟链接_没有deps时日期不明() throws {
+        // 审查 #49 第 5 轮 P3-01 和 P3-02 残留
+        writeTag()
+        let t2 = TempDir()
+        let elsewhere = t2.file("release/deps/libbar.rlib", modified: Date())
+        _ = elsewhere
+        try FileManager.default.createSymbolicLink(atPath: shared.appendingPathComponent("release").path, withDestinationPath: t2.url.appendingPathComponent("release").path)
+        #expect(BuildScanner.sharedLastBuilt(shared) == nil, "链接那头的不算；没有 deps 时不退回去看整个目录")
+        let built = Date().addingTimeInterval(-10 * 86_400)
+        t.file(".cargo/build/postpane/debug/deps/libfoo.rlib", modified: built)
+        t.setModified(shared.appendingPathComponent("debug/deps"), built)
+        #expect(BuildScanner.sharedLastBuilt(shared).map { abs($0.timeIntervalSince(built)) < 2 } == true)
+    }
+
     // MARK: 安全检查
 
     @Test func 安全检查只放行共用目录里incremental下的缓存() throws {
