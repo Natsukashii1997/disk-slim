@@ -106,11 +106,15 @@ import Testing
         #expect(old(scan()) == nil)
     }
 
-    @Test func 锁被编译器拿着的不列() throws {
-        let c = cache(hours: 9)
+    @Test func 锁被编译器拿着的_扫描不碰锁_清理不删() throws {
+        // 扫描不试锁（审查 #49 第 2 轮 P1-01），锁只在清理时拿
+        let c = cache(hours: 9, base: Date())
         let fd = try hold(c.appendingPathComponent("s-hp184a0xy0-007ia5l.lock"))
         defer { close(fd) }
-        #expect(old(scan()) == nil)
+        #expect(old(scan(at: Date())) != nil)
+        let r = try #require(cleaner().clean([item([c.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: c.appendingPathComponent("\(S)/x.o").path))
     }
 
     @Test func 有程序打开着里面的文件不列_查不到也不列() {
@@ -292,6 +296,114 @@ import Testing
         r = try #require(cleaner().clean([item([a.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
         #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/x.o").path))
+    }
+
+    /// 子进程看这把锁有没有人拿着（系统自带的 `lockf`，拿不到退出码 75）
+    func lockedByOther(_ lock: URL) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        p.arguments = ["-t", "0", lock.path, "true"]
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+        return p.terminationStatus == 75
+    }
+
+    @Test func 清理拿着锁时同一进程扫描一遍_锁还在() throws {
+        // 审查 #49 第 2 轮 P1-01：`fcntl` 锁按进程记，扫描打开再关掉锁文件会把清理的锁放掉
+        let a = cache(hours: 9, base: Date())
+        let lock = a.appendingPathComponent("s-hp184a0xy0-007ia5l.lock")
+        var c = cleaner()
+        var held: Bool?
+        c.beforeRemovingCacheItem = { _, _ in
+            _ = self.scan(at: Date())
+            held = self.lockedByOther(lock)
+        }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(held == true, "扫描之后子进程应当拿不到锁")
+        #expect(r.outcome == .done, "\(r.message)")
+    }
+
+    @Test func 删的时候整个incremental被挪走_不再往下删() throws {
+        // 审查 #49 第 2 轮 P1-02：只看最后两层认不出上面整层被挪走
+        let a = cache(hours: 9, base: Date())
+        let t2 = TempDir()
+        let moved = t2.url.appendingPathComponent("incremental")
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, _ in
+            try? FileManager.default.moveItem(at: self.incremental, to: moved)
+            try? FileManager.default.createDirectory(at: self.incremental.appendingPathComponent("agent_hud_core-027kqlbdn6dtt"), withIntermediateDirectories: true)
+        }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome != .done, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("agent_hud_core-027kqlbdn6dtt/\(S)/x.o").path))
+    }
+
+    @Test func 暂存目录上一层别人能写_不删() throws {
+        // 审查 #49 第 2 轮 P1-03
+        let a = cache(hours: 9, base: Date())
+        let deleting = t.dir("Library/Application Support/disk-slim/deleting")
+        chmod(deleting.path, 0o777)
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/x.o").path))
+    }
+
+    @Test func 会话里不是编译产物的文件_不认() throws {
+        // 审查 #49 第 2 轮 P1-05：名字、锁都对，里面却是别的东西
+        let a = cache(hours: 9, base: Date())
+        let session = a.appendingPathComponent(S)
+        // 依赖图在，却混着别的文件
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(S)/diary.pdf", modified: Date().addingTimeInterval(-9 * 3600))
+        t.setModified(session, Date().addingTimeInterval(-9 * 3600))
+        #expect(old(scan(at: Date())) == nil)
+        // 只有编译产物、却没有依赖图的编完的会话也不认
+        try FileManager.default.removeItem(at: session.appendingPathComponent("diary.pdf"))
+        try FileManager.default.removeItem(at: session.appendingPathComponent("dep-graph.bin"))
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(S)/a.o", modified: Date().addingTimeInterval(-9 * 3600))
+        t.setModified(session, Date().addingTimeInterval(-9 * 3600))
+        #expect(old(scan(at: Date())) == nil)
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        // 名字段长短不对的会话也不认
+        #expect(IncrementalCaches.lockName(forSession: "s-a-b-2shg5fji7orhd2tdnfyp7e5k8") == nil)
+        #expect(IncrementalCaches.lockName(forSession: "s-hp184a0xy0-007ia5l-c") == nil)
+        #expect(IncrementalCaches.lockName(forSession: "s-hp184a0xy0-007ia5l-working") == "s-hp184a0xy0-007ia5l.lock")
+    }
+
+    @Test func 编到一半的working会话没有依赖图也认() throws {
+        let a = cache(hours: 9, base: Date())
+        let w = a.appendingPathComponent("s-hp186dnkir-1joab2x-working")
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp186dnkir-1joab2x-working/a.o", modified: Date().addingTimeInterval(-9 * 3600))
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp186dnkir-1joab2x.lock", bytes: 0, modified: Date().addingTimeInterval(-9 * 3600))
+        t.setModified(w, Date().addingTimeInterval(-9 * 3600)); t.setModified(a, Date().addingTimeInterval(-9 * 3600))
+        #expect(old(scan(at: Date()))?.paths == [a.path])
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .done, "\(r.message)")
+        #expect(onlyShell(a))
+    }
+
+    @Test func 核对后文件原地改写过_不删() throws {
+        // 审查 #49 第 2 轮 P1-06：名字和节点号都没变，内容变了
+        let a = cache(hours: 9, base: Date())
+        var c = cleaner()
+        c.beforeRemovingCacheItem = { _, _ in
+            let h = FileHandle(forWritingAtPath: a.appendingPathComponent("\(self.S)/x.o").path)!
+            h.seekToEndOfFile(); h.write(Data("more".utf8)); try? h.close()
+        }
+        let r = try #require(c.clean([item([a.path])]).items.first)
+        #expect(r.outcome == .failed, "\(r.message)")
+        #expect(unfinished().count == 1)
+    }
+
+    @Test func 清理后外层目录的修改时间不变() throws {
+        // 审查 #49 第 2 轮 P3：共用目录的「最后编译」不该变成清理的时间
+        let a = cache(hours: 9, base: Date())
+        let before = try FileManager.default.attributesOfItem(atPath: a.path)[.modificationDate] as? Date
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .done, "\(r.message)")
+        let after = try FileManager.default.attributesOfItem(atPath: a.path)[.modificationDate] as? Date
+        #expect(before == after)
     }
 
     // MARK: 安全检查

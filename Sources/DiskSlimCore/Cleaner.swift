@@ -339,23 +339,25 @@ public struct Cleaner {
         let stage = IncrementalCaches.openStage(staging)
         guard stage >= 0 else { return result(.skipped, "暂存目录用不了（不存在建不出来、是链接或别人能写），这次不删", 0) }
         defer { close(stage) }
-        var freed: Int64 = 0, removed = 0, kept = 0, partial = 0
+        var freed: Int64 = 0, removed = 0, kept = 0, partial = 0, otherVolume = 0
         var open: [String]?
         for (i, u) in urls.enumerated() {
             if i % 32 == 0 { open = TempProfiles.openFiles(runner) }
             guard let open else { kept += urls.count - i; break }
-            switch IncrementalCaches.remove(u, home: safety.home, stageFD: stage, open: open, now: Date(),
+            switch IncrementalCaches.remove(u, home: safety.home, stageFD: stage, deleting: staging, open: open, now: Date(),
                                             hook: beforeRemovingCacheItem, freed: &freed) {
             case .removed: removed += 1
             case .kept: kept += 1
             case .partial: partial += 1
+            case .otherVolume: otherVolume += 1
             }
         }
-        let rest = kept > 0 ? "，\(kept) 份扫描后又用上了、查不到有没有在用或打不开，没删" : ""
+        var rest = kept > 0 ? "，\(kept) 份扫描后又用上了、查不到有没有在用或打不开，没删" : ""
+        if otherVolume > 0 { rest += "，\(otherVolume) 份和本应用的数据不在同一个磁盘上，没删" }
         if partial > 0 {
-            return result(.failed, "删了 \(removed) 份；\(partial) 份删到一半停下（里面有东西被换过或删不掉），删到一半的会话留在 \(staging.path)/\(IncrementalCaches.stageName) 的「没删完-」里，没删完的会话原样留着" + rest, freed)
+            return result(.failed, "删了 \(removed) 份；\(partial) 份删到一半停下（里面有东西被换过或删不掉）。已经挪走的部分留在 \(staging.path)/\(IncrementalCaches.stageName) 里名字以「没删完-」或「删除中-」开头的目录和文件，要人看一眼；还没挪走的会话留在原处" + rest, freed)
         }
-        if removed == 0 { return result(.skipped, "扫描后又编译过、正在编译、有程序打开着或查不到，这次不删", 0) }
+        if removed == 0 { return result(.skipped, (otherVolume > 0 ? "缓存和本应用的数据不在同一个磁盘上，这一类删不了" : "扫描后又编译过、正在编译、有程序打开着或查不到，这次不删"), 0) }
         return result(.done, "已删除（可再生，不能撤销）" + rest, freed)
     }
 
