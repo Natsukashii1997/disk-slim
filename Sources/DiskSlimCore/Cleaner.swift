@@ -357,7 +357,10 @@ public struct Cleaner {
         if partial > 0 {
             return result(.failed, "删了 \(removed) 份；\(partial) 份删到一半停下（里面有东西被换过或删不掉）。已经挪走的部分留在 \(staging.path)/\(IncrementalCaches.stageName) 里名字以「没删完-」或「删除中-」开头的目录和文件，要人看一眼；还没挪走的会话留在原处" + rest, freed)
         }
-        if removed == 0 { return result(.skipped, (otherVolume > 0 ? "缓存和本应用的数据不在同一个磁盘上，这一类删不了" : "扫描后又编译过、正在编译、有程序打开着或查不到，这次不删"), 0) }
+        if removed == 0 {
+            if otherVolume == urls.count { return result(.skipped, "缓存和本应用的数据不在同一个磁盘上，这一类删不了", 0) }
+            return result(.skipped, "一份也没删" + rest, 0)
+        }
         return result(.done, "已删除（可再生，不能撤销）" + rest, freed)
     }
 

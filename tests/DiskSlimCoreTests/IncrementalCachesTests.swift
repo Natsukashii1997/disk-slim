@@ -24,7 +24,7 @@ import Testing
         try! Data((BuildScanner.cacheDirSignature + "\n# cargo\n").utf8).write(to: u)
     }
 
-    /// 造一份 rustc 的增量缓存：`<crate>-<hash>/s-<时间>-<随机>-<哈希>/{dep-graph.bin, x.o}` 和 `s-<时间>-<随机>.lock`，
+    /// 造一份 rustc 的增量缓存：`<crate>-<hash>/s-<时间>-<随机>-<哈希>/{dep-graph.bin, 02yd7up0wj5xn5zy1s5tk9fsj.o}` 和 `s-<时间>-<随机>.lock`，
     /// 所有层的修改时间都设成 `hours` 小时前（以 `base` 为准）
     @discardableResult
     func cache(_ name: String = "agent_hud_core-027kqlbdn6dtt", hours: Double, base: Date = now, bytes: Int = 8192,
@@ -33,7 +33,7 @@ import Testing
         let crate = shared.appendingPathComponent("\(dir)/\(name)")
         let session = crate.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8")
         let at = base.addingTimeInterval(-hours * 3600)
-        let files = [session.appendingPathComponent("dep-graph.bin"), session.appendingPathComponent("x.o"),
+        let files = [session.appendingPathComponent("dep-graph.bin"), session.appendingPathComponent("02yd7up0wj5xn5zy1s5tk9fsj.o"),
                      crate.appendingPathComponent("s-hp184a0xy0-007ia5l.lock")]
         try! FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
         for (i, f) in files.enumerated() { try! Data(count: i == 2 ? 0 : bytes).write(to: f) }
@@ -102,7 +102,7 @@ import Testing
         #expect(old(scan()) == nil)
         // 只有里面一个文件是新的也算
         let c = cache("agent_hud_l10n-1aaaaaaaaaaaa", hours: 9)
-        t.setModified(c.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/x.o"), now.addingTimeInterval(-3600))
+        t.setModified(c.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/02yd7up0wj5xn5zy1s5tk9fsj.o"), now.addingTimeInterval(-3600))
         #expect(old(scan()) == nil)
     }
 
@@ -114,14 +114,14 @@ import Testing
         #expect(old(scan(at: Date())) != nil)
         let r = try #require(cleaner().clean([item([c.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
-        #expect(FileManager.default.fileExists(atPath: c.appendingPathComponent("\(S)/x.o").path))
+        #expect(FileManager.default.fileExists(atPath: c.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path))
     }
 
     @Test func 有程序打开着里面的文件不列_查不到也不列() {
         let c = cache(hours: 9)
         let run = FakeRunner()
         run.on(0, "COMMAND\nlogin\n") { a, _ in a.first == "ps" }
-        run.on(0, "p1\nn\(c.path)/s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/x.o\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        run.on(0, "p1\nn\(c.path)/s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/02yd7up0wj5xn5zy1s5tk9fsj.o\n") { a, _ in a.first == "/usr/sbin/lsof" }
         #expect(old(scan(run)) == nil)
         let broken = FakeRunner()
         broken.on(1, "") { a, _ in a.first == "/usr/sbin/lsof" }
@@ -197,7 +197,7 @@ import Testing
         let a = cache(hours: 9, base: Date())
         let run = FakeRunner()
         run.on(0, "COMMAND\nlogin\n") { a, _ in a.first == "ps" }
-        run.on(0, "p1\nn\(a.path)/s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/x.o\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        run.on(0, "p1\nn\(a.path)/s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/02yd7up0wj5xn5zy1s5tk9fsj.o\n") { a, _ in a.first == "/usr/sbin/lsof" }
         let r = try #require(cleaner(run).clean([item([a.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
         #expect(FileManager.default.fileExists(atPath: a.path))
@@ -229,23 +229,23 @@ import Testing
         c.beforeRemovingCacheItem = { _, _ in try? FileManager.default.moveItem(at: a, to: moved) }
         let r = try #require(c.clean([item([a.path])]).items.first)
         #expect(r.outcome != .done, "\(r.message)")
-        #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(S)/x.o").path))
+        #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path))
     }
 
-    @Test func 核对后会话里多了文件_不删_留给人看() throws {
-        // 审查 #49 第 1 轮 P1-03：检查后新加的文件不能跟着删
+    @Test func 核对后会话里多了文件_不删_原样放回() throws {
+        // 审查 #49 第 1 轮 P1-03：检查后新加的文件不能跟着删；第 3 轮 P2-02：一个都没删时放回去，锁和会话照旧成对
         let a = cache(hours: 9, base: Date())
         var c = cleaner()
         c.beforeRemovingCacheItem = { _, _ in
-            FileManager.default.createFile(atPath: a.appendingPathComponent("\(S)/new.txt").path, contents: Data("x".utf8))
+            FileManager.default.createFile(atPath: a.appendingPathComponent("\(self.S)/new.txt").path, contents: Data("x".utf8))
         }
         let r = try #require(c.clean([item([a.path])]).items.first)
-        #expect(r.outcome == .failed, "\(r.message)")
-        let left = unfinished()
-        #expect(left.count == 1, "\(left)")
-        let stage = home.appendingPathComponent("Library/Application Support/disk-slim/deleting/增量缓存")
-        #expect(FileManager.default.fileExists(atPath: stage.appendingPathComponent("\(left.first ?? "")/new.txt").path))
-        #expect(FileManager.default.fileExists(atPath: stage.appendingPathComponent("\(left.first ?? "")/x.o").path))
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(unfinished().isEmpty)
+        for n in ["new.txt", "02yd7up0wj5xn5zy1s5tk9fsj.o", "dep-graph.bin"] {
+            #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/\(n)").path), "\(n)")
+        }
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("s-hp184a0xy0-007ia5l.lock").path))
     }
 
     @Test func 选过留着的_组里多一份少一份还是留着() throws {
@@ -295,7 +295,7 @@ import Testing
         try FileManager.default.createSymbolicLink(atPath: stage.path, withDestinationPath: t2.url.path)
         r = try #require(cleaner().clean([item([a.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
-        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/x.o").path))
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path))
     }
 
     /// 子进程看这把锁有没有人拿着（系统自带的 `lockf`，拿不到退出码 75）
@@ -336,7 +336,7 @@ import Testing
         }
         let r = try #require(c.clean([item([a.path])]).items.first)
         #expect(r.outcome != .done, "\(r.message)")
-        #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("agent_hud_core-027kqlbdn6dtt/\(S)/x.o").path))
+        #expect(FileManager.default.fileExists(atPath: moved.appendingPathComponent("agent_hud_core-027kqlbdn6dtt/\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path))
     }
 
     @Test func 暂存目录上一层别人能写_不删() throws {
@@ -346,7 +346,7 @@ import Testing
         chmod(deleting.path, 0o777)
         let r = try #require(cleaner().clean([item([a.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
-        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/x.o").path))
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path))
     }
 
     @Test func 会话里不是编译产物的文件_不认() throws {
@@ -360,7 +360,7 @@ import Testing
         // 只有编译产物、却没有依赖图的编完的会话也不认
         try FileManager.default.removeItem(at: session.appendingPathComponent("diary.pdf"))
         try FileManager.default.removeItem(at: session.appendingPathComponent("dep-graph.bin"))
-        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(S)/a.o", modified: Date().addingTimeInterval(-9 * 3600))
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(S)/0aaaaaaaaaaaaaaaaaaaaaaaaa.o", modified: Date().addingTimeInterval(-9 * 3600))
         t.setModified(session, Date().addingTimeInterval(-9 * 3600))
         #expect(old(scan(at: Date())) == nil)
         let r = try #require(cleaner().clean([item([a.path])]).items.first)
@@ -374,7 +374,7 @@ import Testing
     @Test func 编到一半的working会话没有依赖图也认() throws {
         let a = cache(hours: 9, base: Date())
         let w = a.appendingPathComponent("s-hp186dnkir-1joab2x-working")
-        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp186dnkir-1joab2x-working/a.o", modified: Date().addingTimeInterval(-9 * 3600))
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp186dnkir-1joab2x-working/0aaaaaaaaaaaaaaaaaaaaaaaaa.o", modified: Date().addingTimeInterval(-9 * 3600))
         t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp186dnkir-1joab2x.lock", bytes: 0, modified: Date().addingTimeInterval(-9 * 3600))
         t.setModified(w, Date().addingTimeInterval(-9 * 3600)); t.setModified(a, Date().addingTimeInterval(-9 * 3600))
         #expect(old(scan(at: Date()))?.paths == [a.path])
@@ -388,22 +388,43 @@ import Testing
         let a = cache(hours: 9, base: Date())
         var c = cleaner()
         c.beforeRemovingCacheItem = { _, _ in
-            let h = FileHandle(forWritingAtPath: a.appendingPathComponent("\(self.S)/x.o").path)!
+            let h = FileHandle(forWritingAtPath: a.appendingPathComponent("\(self.S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path)!
             h.seekToEndOfFile(); h.write(Data("more".utf8)); try? h.close()
         }
         let r = try #require(c.clean([item([a.path])]).items.first)
-        #expect(r.outcome == .failed, "\(r.message)")
-        #expect(unfinished().count == 1)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(unfinished().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o").path), "原样放回")
     }
 
-    @Test func 清理后外层目录的修改时间不变() throws {
-        // 审查 #49 第 2 轮 P3：共用目录的「最后编译」不该变成清理的时间
+    @Test func 混进白名单外的文件或锁文件有内容_不认() throws {
+        // 审查 #49 第 3 轮 P1-01：扩展名对、名字不是 rustc 写的
         let a = cache(hours: 9, base: Date())
-        let before = try FileManager.default.attributesOfItem(atPath: a.path)[.modificationDate] as? Date
+        let old9 = Date().addingTimeInterval(-9 * 3600)
+        for n in ["backup.bin", "private.o", "readme.rmeta"] {
+            t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/\(S)/\(n)", modified: old9)
+            t.setModified(a.appendingPathComponent(S), old9)
+            #expect(old(scan(at: Date())) == nil, "\(n)")
+            let r = try #require(cleaner().clean([item([a.path])]).items.first)
+            #expect(r.outcome == .skipped, "\(n)：\(r.message)")
+            try FileManager.default.removeItem(at: a.appendingPathComponent("\(S)/\(n)"))
+        }
+        t.file(".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt/s-hp184a0xy0-007ia5l.lock", bytes: 12000, modified: old9)
+        t.setModified(a.appendingPathComponent(S), old9)
+        t.setModified(a, old9)
+        #expect(old(scan(at: Date())) == nil, "锁文件有内容")
         let r = try #require(cleaner().clean([item([a.path])]).items.first)
-        #expect(r.outcome == .done, "\(r.message)")
-        let after = try FileManager.default.attributesOfItem(atPath: a.path)[.modificationDate] as? Date
-        #expect(before == after)
+        #expect(r.outcome == .skipped, "\(r.message)")
+        #expect(IncrementalCaches.artifactName("metadata.rmeta") && IncrementalCaches.artifactName("dep-graph.part.bin")
+                && IncrementalCaches.artifactName("02yd7up0wj5xn5zy1s5tk9fsj.o"))
+    }
+
+    @Test func 一份也没删时_说明按原因分别写() throws {
+        // 审查 #49 第 3 轮 P3-02
+        let a = cache(hours: 9, base: Date())
+        t.setModified(a.appendingPathComponent("\(S)/02yd7up0wj5xn5zy1s5tk9fsj.o"), Date())
+        let r = try #require(cleaner().clean([item([a.path])]).items.first)
+        #expect(r.outcome == .skipped && r.message.contains("1 份"), "\(r.message)")
     }
 
     // MARK: 安全检查
@@ -431,9 +452,9 @@ import Testing
     @Test func 从扫描到清理_只删旧的_释放量不算还有别的链接的文件() throws {
         let a = cache(hours: 9, base: Date(), bytes: 1 << 20)
         let keep = cache("agent_hud_host-2v8yqqk5oh8uw", hours: 1, base: Date())
-        // x.o 在 deps 里还有一份硬链接：删了缓存这份不腾空间
-        let deps = t.dir(".cargo/build/postpane/debug/deps").appendingPathComponent("x.o")
-        try FileManager.default.linkItem(at: a.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/x.o"), to: deps)
+        // 02yd7up0wj5xn5zy1s5tk9fsj.o 在 deps 里还有一份硬链接：删了缓存这份不腾空间
+        let deps = t.dir(".cargo/build/postpane/debug/deps").appendingPathComponent("02yd7up0wj5xn5zy1s5tk9fsj.o")
+        try FileManager.default.linkItem(at: a.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/02yd7up0wj5xn5zy1s5tk9fsj.o"), to: deps)
         let found = try #require(old(scan(at: Date())))
         #expect(found.paths == [a.path])
         #expect(found.bytes < 2 << 20, "估算只算删了能腾出来的：\(found.bytes)")
@@ -451,12 +472,12 @@ import Testing
         defer { close(fd) }
         let r = try #require(cleaner().clean([item([a.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
-        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/x.o").path))
+        #expect(FileManager.default.fileExists(atPath: a.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/02yd7up0wj5xn5zy1s5tk9fsj.o").path))
     }
 
     @Test func 扫描后又编译过_不删() throws {
         let a = cache(hours: 9, base: Date())
-        t.setModified(a.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/x.o"), Date())
+        t.setModified(a.appendingPathComponent("s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8/02yd7up0wj5xn5zy1s5tk9fsj.o"), Date())
         let r = try #require(cleaner().clean([item([a.path])]).items.first)
         #expect(r.outcome == .skipped, "\(r.message)")
         #expect(FileManager.default.fileExists(atPath: a.path))

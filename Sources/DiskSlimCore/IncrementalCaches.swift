@@ -51,11 +51,15 @@ public enum IncrementalCaches {
         return p.count == 3 && p[0] == "s" && stamp(p[1], p[2])
     }
 
-    /// 会话里的文件名：rustc 只写 `.o`、`.bin`、`.rmeta`（真机 2 万多个文件全是这三种），名字只有小写字母、数字和 `.` `_` `-`
+    /// rustc 1.99 写进会话的固定文件名（2026-12-13 真机 230 个会话、2 万多个文件逐个核过）
+    static let fixedArtifacts: Set<String> = ["dep-graph.bin", "dep-graph.part.bin", "query-cache.bin", "work-products.bin", "metadata.rmeta"]
+
+    /// 会话里的文件名：上面那几个固定名字，或 `<20–32 位 base36>.o`（目标文件）。别的一律不认（审查 #49 第 3 轮 P1-01）
     static func artifactName(_ name: String) -> Bool {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
-        return ["o", "bin", "rmeta"].contains(String(name[name.index(after: dot)...]))
-            && name.count <= 128 && name.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || "._-".contains($0)) }
+        if fixedArtifacts.contains(name) { return true }
+        guard name.hasSuffix(".o") else { return false }
+        let stem = name.dropLast(2)
+        return (20...32).contains(stem.count) && base36(stem)
     }
 
     // MARK: 位置
@@ -161,7 +165,8 @@ public enum IncrementalCaches {
             guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_ino == ino else { return nil }
             latest = max(latest, seconds(st.st_mtimespec))
             if isLockName(name) {
-                guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+                // rustc 的锁文件是空的；有内容的不是它
+                guard (st.st_mode & S_IFMT) == S_IFREG, st.st_size == 0 else { return nil }
                 locks[name] = ino
             } else if let lock = lockName(forSession: name) {
                 guard (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
@@ -351,11 +356,8 @@ public enum IncrementalCaches {
         defer { locks.forEach { close($0) } }
         // 拿住锁再读一遍：和拿锁前一模一样（也就还是没写过）、名字还对应这一份，才按这份清单删
         guard let snap = inspect(fd), snap == first, TempProfiles.identity(at: inc, name) == id else { return .kept }
+        // 外层目录的修改时间会变成清理的时间，不改回去：改回去会盖掉清理期间别人对它的改动（审查 #49 第 3 轮 P2-01）
         var touched = false
-        defer {
-            // 挪走会话会刷新外层目录的修改时间，改回去：共用目录的「最后编译」不该变成清理的时间
-            if touched { var times = [crate.st_atimespec, crate.st_mtimespec]; futimens(fd, &times) }
-        }
         for s in snap.sessions {
             hook?(fd, s.name)
             // 每挪一个会话前，从根目录重新走一遍：`incremental` 和上面各层都还在原位置（标记也还在）、这一份还在它里面，
@@ -365,7 +367,15 @@ public enum IncrementalCaches {
             let staged = deletingPrefix + UUID().uuidString
             guard renameatx_np(fd, s.name, stageFD, staged, UInt32(RENAME_EXCL)) == 0 else { return touched ? .partial : .kept }
             touched = true
-            guard removeStaged(stageFD, staged, s, dev: id.dev, freed: &freed) else {
+            switch removeStaged(stageFD, staged, s, dev: id.dev, freed: &freed) {
+            case .done: break
+            case .untouched:
+                // 一个文件都还没删：原样放回去（排他，原位置得空着、这一份还在原处），锁和会话照旧成对，下次还能认（第 3 轮 P2-02）
+                if samePlace(inc, openChain(home: home, incRel)), TempProfiles.identity(at: inc, name) == id,
+                   renameatx_np(stageFD, staged, fd, s.name, UInt32(RENAME_EXCL)) == 0 { return s == snap.sessions.first ? .kept : .partial }
+                _ = renameatx_np(stageFD, staged, stageFD, unfinishedPrefix + String(staged.dropFirst(deletingPrefix.count)), UInt32(RENAME_EXCL))
+                return .partial
+            case .partial:
                 _ = renameatx_np(stageFD, staged, stageFD, unfinishedPrefix + String(staged.dropFirst(deletingPrefix.count)), UInt32(RENAME_EXCL))
                 return .partial
             }
@@ -374,7 +384,7 @@ public enum IncrementalCaches {
             guard renameatx_np(fd, s.lock, stageFD, stagedLock, UInt32(RENAME_EXCL)) == 0 else { return .partial }
             var st = stat()
             guard fstatat(stageFD, stagedLock, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_ino == s.lockIno, (st.st_mode & S_IFMT) == S_IFREG,
-                  unlinkat(stageFD, stagedLock, 0) == 0 else {
+                  st.st_size == 0, unlinkat(stageFD, stagedLock, 0) == 0 else {
                 _ = renameatx_np(stageFD, stagedLock, stageFD, unfinishedPrefix + String(stagedLock.dropFirst(deletingPrefix.count)), UInt32(RENAME_EXCL))
                 return .partial
             }
@@ -385,29 +395,36 @@ public enum IncrementalCaches {
     /// 删暂存目录里挪进来的一个会话：挪进来的正是清单里那个目录，里面的文件一项不多一项不少，名字、节点号、大小、修改时间都对，
     /// 才逐个删。每个文件先按句柄打开再核一遍，删完看它的链接数，真成了 0 才算腾出空间。
     /// 暂存目录只有自己能写；按名字删和打开核对之间理论上仍有空隙，只有本用户的程序钻进这个私有目录才碰得到
-    private static func removeStaged(_ stageFD: Int32, _ staged: String, _ s: Session, dev: Int32, freed: inout Int64) -> Bool {
+    enum Staged { case done, untouched, partial }
+
+    private static func removeStaged(_ stageFD: Int32, _ staged: String, _ s: Session, dev: Int32, freed: inout Int64) -> Staged {
         let dir = openAt(stageFD, staged)
-        guard dir >= 0 else { return false }
+        guard dir >= 0 else { return .partial }
         defer { close(dir) }
         var st = stat()
-        guard fstat(dir, &st) == 0, st.st_ino == s.ino, st.st_dev == dev, let list = entries(dir), list.count == s.files.count else { return false }
+        guard fstat(dir, &st) == 0, st.st_ino == s.ino, st.st_dev == dev else { return .partial }
+        guard let list = entries(dir), list.count == s.files.count else { return .untouched }
         let dirBytes = Int64(st.st_blocks) * 512
         var now: [File] = []
         for (n, ino) in list {
-            guard fstatat(dir, n, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_ino == ino, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+            guard fstatat(dir, n, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_ino == ino, (st.st_mode & S_IFMT) == S_IFREG else { return .untouched }
             now.append(File(name: n, ino: ino, size: Int64(st.st_size), mtime: timespecKey(st.st_mtimespec)))
         }
-        guard now.sorted(by: { $0.name < $1.name }) == s.files else { return false }
+        guard now.sorted(by: { $0.name < $1.name }) == s.files else { return .untouched }
+        var deleted = false
         for f in s.files {
             let ffd = openat(dir, f.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard ffd >= 0 else { return false }
+            guard ffd >= 0 else { return deleted ? .partial : .untouched }
             defer { close(ffd) }
-            guard fstat(ffd, &st) == 0, st.st_ino == f.ino, Int64(st.st_size) == f.size, timespecKey(st.st_mtimespec) == f.mtime,
-                  unlinkat(dir, f.name, 0) == 0 else { return false }
+            guard fstat(ffd, &st) == 0, st.st_ino == f.ino, Int64(st.st_size) == f.size, timespecKey(st.st_mtimespec) == f.mtime else {
+                return deleted ? .partial : .untouched
+            }
+            guard unlinkat(dir, f.name, 0) == 0 else { return deleted ? .partial : .untouched }
+            deleted = true
             if fstat(ffd, &st) == 0, st.st_nlink == 0 { freed += Int64(st.st_blocks) * 512 }
         }
-        guard unlinkat(stageFD, staged, AT_REMOVEDIR) == 0 else { return false }
+        guard unlinkat(stageFD, staged, AT_REMOVEDIR) == 0 else { return .partial }
         freed += dirBytes
-        return true
+        return .done
     }
 }
