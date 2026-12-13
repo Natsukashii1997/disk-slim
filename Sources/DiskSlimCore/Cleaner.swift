@@ -358,10 +358,10 @@ public struct Cleaner {
         if otherVolume > 0 { rest += "，\(otherVolume) 份和本应用的数据不在同一个磁盘上，没删" }
         if partialClean > 0 { rest += "，\(partialClean) 份只删了一部分，其余会话核对时有变化、已原样放回" }
         if partial == 0 && deleteFailed > 0 {
-            return result(.failed, (removed > 0 ? "删了 \(removed) 份；" : "") + "\(deleteFailed) 份删不掉（文件删除被拒绝），已原样放回" + rest, freed)
+            return result(.failed, (removed > 0 ? "删了 \(removed) 份；" : "") + "\(deleteFailed) 份里有会话删不掉（文件删除被拒绝），删不掉的会话已原样放回" + rest, freed)
         }
         if partial > 0 {
-            if deleteFailed > 0 { rest += "，\(deleteFailed) 份删不掉、已原样放回" }
+            if deleteFailed > 0 { rest += "，\(deleteFailed) 份里有会话删不掉、删不掉的会话已原样放回" }
             return result(.failed, "删了 \(removed) 份；\(partial) 份删到一半停下（里面有东西被换过或删不掉）。已经挪走的部分留在 \(staging.path)/\(IncrementalCaches.stageName) 里名字以「没删完-」或「删除中-」开头的目录和文件，要人看一眼；还没挪走的会话留在原处" + rest, freed)
         }
         if removed == 0 && partialClean == 0 {
