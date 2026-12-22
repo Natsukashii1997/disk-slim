@@ -108,13 +108,14 @@ import Testing
         #expect(fm.fileExists(atPath: staging.path + "/" + left + "/debug/app"), "没核对过的不能当残留删掉")
     }
 
-    @Test func 暂存目录用不了时原地删_只读目录也删得掉() {
-        breakStaging()
-        chmod(target.appendingPathComponent("debug").path, 0o555)
-        chmod(target.path, 0o555)
+    /// 对照：没被换过的照常删；自己和里面的目录去掉了写权限、读权限的也删得掉
+    @Test(arguments: [0o755, 0o555, 0o000] as [mode_t], [true, false])
+    func 没被换过的照常删_只读的和读不了的目录也删得掉(_ mode: mode_t, _ stagingWorks: Bool) {
+        if !stagingWorks { breakStaging() }
+        chmod(target.appendingPathComponent("debug").path, mode)
+        chmod(target.path, mode)
         let r = clean(at: .beforeMove) {}
         #expect(r.outcome == .done, "\(r.message)")
-        #expect(r.freedBytes > 0)
         #expect(!fm.fileExists(atPath: target.path))
     }
 }

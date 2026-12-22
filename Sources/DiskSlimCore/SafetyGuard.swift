@@ -68,16 +68,10 @@ public struct SafetyGuard {
             }
             return linked ? "路径中间有符号链接" : nil
         case .remove:
-            func isBuild(_ p: String) -> Bool {
-                BuildScanner.allows(p, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: p))
-            }
             if !f.paths.allSatisfy({ isWorktreeTarget($0) || isBuild($0) || isPlacePath($0, .remove) }) {
                 return "不在允许直接删除的位置"
             }
-            let linked = f.paths.contains { p in
-                let inWork = p.hasPrefix(workRoot.standardizedFileURL.path + "/")
-                return hasSymlink(p, under: inWork && (isWorktreeTarget(p) || isBuild(p)) ? workRoot : home)
-            }
+            let linked = f.paths.contains { hasSymlink($0, under: linkRoot($0)) }
             return linked ? "路径里有符号链接" : nil
         case .command(let c):
             guard let place = places.first(where: { $0.cleanup == .command(c) }) else { return "不认识的清理命令" }
@@ -85,6 +79,16 @@ public struct SafetyGuard {
             let expected = Set(place.paths.map { parts(home.appendingPathComponent($0).path) })
             return Set(f.paths.map(parts)) == expected ? nil : "清理命令和它的位置对不上"
         }
+    }
+
+    /// 直接删除的这条路径从哪里往下不许有链接：工作根里的构建产物从工作根算，其余从主目录算。
+    /// 清理器认准要删的目录时用同一个起点（`PinnedDir`）
+    func linkRoot(_ path: String) -> URL {
+        path.hasPrefix(workRoot.standardizedFileURL.path + "/") && (isWorktreeTarget(path) || isBuild(path)) ? workRoot : home
+    }
+
+    private func isBuild(_ path: String) -> Bool {
+        BuildScanner.allows(path, home: home, workRoot: workRoot) && BuildScanner.looksLikeBuild(URL(fileURLWithPath: path))
     }
 
     /// 这一项要先确认没有程序打开着里面的文件

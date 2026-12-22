@@ -113,14 +113,14 @@ public struct BuildScanner {
     public func scan() -> [Finding] {
         let candidates = self.candidates()
         if candidates.isEmpty { return sharedFindings() }
-        let processes = runner.run(["ps", "-axo", "command"], cwd: nil)
+        let processes = ProcessTable.list(runner)
         let open = WorktreeScanner.openPaths(runner)
         return candidates.compactMap { label, dir in
             let bytes = sizeOf(dir)
             if bytes < minBytes { return nil }
-            var reasons = Self.blockers(dir, runner: runner, openPaths: open, processes: processes.output, now: now)
+            var reasons = Self.blockers(dir, runner: runner, openPaths: open, processes: processes ?? "", now: now)
             // 进程表读不到就不知道有没有在编译：当作在用（L-19）
-            if processes.status != 0 || processes.output.isEmpty { reasons.append("查不到有没有在编译") }
+            if processes == nil { reasons.append("查不到有没有在编译") }
             let last = WorktreeScanner.lastBuilt(dir)
             let built = last.map(BeijingTime.monthDay) ?? "日期不明"
             if !reasons.isEmpty {

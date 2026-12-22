@@ -66,14 +66,14 @@ import Testing
         for status: Int32 in [1, 124, 127] {
             let run = FakeRunner()
             run.on(status, "") { a, _ in a.contains("check-ignore") }
-            run.on(0, "x") { a, _ in a.first == "ps" }
+            run.on(0, "x\n") { a, _ in a.first == "ps" }
             run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
             #expect(t2.scan(run).first?.suggested == false, "退出码 \(status)")
         }
         // 不在 git 仓库里的试验目录：有标记文件就算
         let run = FakeRunner()
         run.on(128, "") { a, _ in a.contains("check-ignore") }
-        run.on(0, "x") { a, _ in a.first == "ps" }
+        run.on(0, "x\n") { a, _ in a.first == "ps" }
         run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
         #expect(t2.scan(run).first?.suggested == true)
     }

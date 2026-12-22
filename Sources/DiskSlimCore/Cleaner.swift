@@ -163,9 +163,8 @@ public struct Cleaner {
         }
         let availableBefore = availableSpace(safety.home)
         clearStaging()
-        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
         // 没查成：不知道谁在跑，凡是要看有没有人在用的都跳过（L-19）
-        let processes = ps.status == 0 && !ps.output.isEmpty ? ps.output : nil
+        let processes = ProcessTable.list(runner)
         let meter = newMeter()
         // 逐项落盘：先记一条「进行中」，每清完一项写一次，最后去掉「进行中」。
         // 中途崩溃、被强退、断电时，已经移到废纸篓的也记着、能撤销。每次都在锁里重读再替换，不覆盖别的进程同时写的记录。
@@ -208,7 +207,19 @@ public struct Cleaner {
     /// 直接删除前先改名挪到这里（同一个卷，改名是瞬间的），再慢慢删；上次没删完的下次清理时补删
     var staging: URL { log.url.deletingLastPathComponent().appendingPathComponent("deleting") }
 
-    /// 暂存目录和它的上一层都不是符号链接、确实是目录（或还不存在）才用；否则不暂存、原地删，也不补删
+    /// 打开暂存目录 `dir`（`staging` 或它里面的）：从主目录起逐层按句柄打开，任何一层是链接都不进（第 4 轮审查 P0-1、issue #48）；
+    /// 只能是自己的、别人写不进。`create`：缺的层用 0700 建。用不了为 nil；用完由调用方关
+    private func openStaging(_ dir: URL, create: Bool) -> Int32? {
+        let home = safety.home.path
+        guard dir.path.hasPrefix(home + "/") else { return nil }
+        let fd = TempProfiles.openChain(home, dir.path.dropFirst(home.count + 1).split(separator: "/").map(String.init), create: create)
+        guard fd >= 0 else { return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_uid == getuid(), st.st_mode & (S_IWGRP | S_IWOTH) == 0 else { close(fd); return nil }
+        return fd
+    }
+
+    /// 暂存目录和它的上一层都不是符号链接、确实是目录（或还不存在）
     var stagingUsable: Bool {
         [staging, staging.deletingLastPathComponent()].allSatisfy { u in
             var st = stat()
@@ -217,14 +228,16 @@ public struct Cleaner {
         }
     }
 
-    /// 补删上次没删完的：只删名字是 UUID、而且放了一小时以上的（别的进程可能正在删刚放进来的）
+    /// 补删上次没删完的：只删名字是 UUID、而且放了一小时以上的目录（别的进程可能正在删刚放进来的）。
+    /// 列出和删除都按暂存目录的句柄来，路径上哪一层是链接都不进（issue #48）
     func clearStaging(now: Date = Date()) {
-        guard stagingUsable else { return }
-        let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: staging.path)) ?? [] where UUID(uuidString: name) != nil {
-            let u = staging.appendingPathComponent(name)
-            let mtime = (try? fm.attributesOfItem(atPath: u.path)[.modificationDate] as? Date) ?? now
-            if now.timeIntervalSince(mtime) >= 3600 { try? removeEvenReadOnly(u) }
+        guard let stage = openStaging(staging, create: false) else { return }
+        defer { close(stage) }
+        for name in TempProfiles.names(in: stage) where UUID(uuidString: name) != nil {
+            var st = stat()
+            guard let id = TempProfiles.identity(at: stage, name), fstatat(stage, name, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                  now.timeIntervalSince1970 - IncrementalCaches.seconds(st.st_mtimespec) >= 3600 else { continue }
+            _ = TempProfiles.removeTree(at: stage, name, expect: id, check: { _ in true })
         }
         recoverTempProfiles()
     }
@@ -236,6 +249,9 @@ public struct Cleaner {
                        trashedBytes: trashedBytes, freedBytes: freedBytes, trashed: trashed)
         }
 
+        // 直接删除的先认准是哪一个目录，再做下面这些检查；动手时对不上就不删（issue #44）
+        let pins = f.cleanup == .remove && f.kind != .tempProfile && f.kind != .incrementalCache
+            ? f.paths.map { PinnedDir($0, under: safety.linkRoot($0)) } : []
         if f.irreplaceable && !userConfirmed { return result(.failed, "拒绝执行：删了找不回的，只有在确认页点了才删") }
         if let reason = safety.refusal(for: f) { return result(.failed, "拒绝执行：\(reason)") }
         if let reason = recheck(f) { return result(.skipped, reason) }
@@ -272,52 +288,69 @@ public struct Cleaner {
             return cleanIncremental(urls, result: { result($0, $1, freedBytes: $2) })
 
         case .remove:
-            let existing = urls.filter { fm.fileExists(atPath: $0.path) }
-            if existing.isEmpty { return result(.skipped, "已经不在了") }
+            let items = zip(urls, pins).filter { fm.fileExists(atPath: $0.0.path) }
+            if items.isEmpty { return result(.skipped, "已经不在了") }
             // 每一项删之前现查，不用整批开头那一次的：前面几项可能删了好几分钟
             guard let openPaths = WorktreeScanner.openPaths(runner) else { return result(.skipped, "查不到有没有程序在用，这次先不删") }
-            let busy = existing.contains { u in
+            let busy = items.contains { u, _ in
                 let paths = [u.path, u.resolvingSymlinksInPath().path]
                 return lines.contains { line in paths.contains { line.contains($0) } }
                     || openPaths.contains { p in paths.contains { p == $0 || p.hasPrefix($0 + "/") } }
             }
             if busy { return result(.skipped, "有程序正在使用，这次先不删") }
-            var bytes: Int64 = 0, inUse = 0
+            var bytes: Int64 = 0, inUse = 0, changed = 0
             // 这几类里打开着普通文件也算在用，上面那次只看得到工作目录和可执行文件
             let checkEach = f.irreplaceable || safety.mustBeIdle(f)
-            for u in existing {
+            let stage = openStaging(staging, create: true)
+            defer { if let stage { close(stage) } }
+            for (u, pin) in items {
                 // 前面几份可能删了好几分钟：每一份动手前都重查一遍，打开着的、查不到的跳过这一份
                 if checkEach, OpenFiles.inUse([u], open: OpenFiles.list(runner)) != nil {
                     inUse += 1
                     continue
                 }
                 // 拿住 cargo 的锁再挪走：这期间开始的编译会等一下，不会往里写；拿不到就是正在编译
-                guard let locks = WorktreeScanner.holdCargoLocks(u) else {
+                guard var locks = WorktreeScanner.holdCargoLocks(u) else {
                     return result(.skipped, "正在编译，这次先不删", freedBytes: bytes)
                 }
+                defer { WorktreeScanner.release(locks) }
                 let measurement = meter.measure(u)
-                // 只用 rename(2)：同卷瞬间完成；跨卷（EXDEV）或暂存目录不可用时不复制，改为持锁原地删
-                let staged = staging.appendingPathComponent(UUID().uuidString)
+                guard let pin, let parent = pin.openParent() else { changed += 1; continue }
+                defer { close(parent) }
+                guard TempProfiles.identity(at: parent, pin.name) == pin.id else { changed += 1; continue }
                 aroundMovingItem?(.before, u)
-                let moved = stagingUsable
-                    && (try? fm.createDirectory(at: staging, withIntermediateDirectories: true)) != nil
-                    && stagingUsable
-                    && rename(u.path, staged.path) == 0
-                if moved { aroundMovingItem?(.after, u) }
-                if moved { WorktreeScanner.release(locks) }
-                defer { if !moved { WorktreeScanner.release(locks) } }
-                do {
-                    try removeEvenReadOnly(moved ? staged : u)
-                    meter.confirm(measurement)
-                    bytes += measurement.bytes
-                } catch {
+                // 只改名：同卷瞬间完成；跨卷（EXDEV）或暂存目录不可用时不复制，改为持锁原地删。
+                // 先叫「核对中-」，核对过才改成补删认得的 UUID 名字：中途断了也不会把没核对的当残留删掉
+                var dir = parent, name = pin.name
+                let checking = TempProfiles.checkingPrefix + UUID().uuidString
+                let moved = stage.map { TempProfiles.move(parent, pin.name, $0, checking) } ?? false
+                if moved, let stage {
+                    aroundMovingItem?(.after, u)
+                    (dir, name) = (stage, UUID().uuidString)
+                    // 挪进来的是检查过的那个、原来的位置也没被换过，才往下删；否则放回去
+                    guard TempProfiles.identity(at: stage, checking) == pin.id, pin.parentInPlace(),
+                          TempProfiles.move(stage, checking, stage, name) else {
+                        if TempProfiles.move(stage, checking, parent, pin.name) { changed += 1; continue }
+                        return result(.failed, "检查后位置变了，又放不回原处，留在 \(staging.path)/\(checking)，没删", freedBytes: bytes)
+                    }
+                    WorktreeScanner.release(locks)
+                    locks = []
+                } else if !pin.inPlace(parent) {
+                    // 没挪成要原地删：再认一次还是不是检查过的那个
+                    changed += 1
+                    continue
+                }
+                guard TempProfiles.removeTree(at: dir, name, expect: pin.id, check: { _ in true }) else {
                     let left = moved ? "（已挪进 \(staging.path)，下次清理时再补删）" : ""
                     return result(.failed, "删除失败：\(u.lastPathComponent)\(left)", freedBytes: bytes)
                 }
+                meter.confirm(measurement)
+                bytes += measurement.bytes
             }
-            if inUse == existing.count { return result(.skipped, "有程序打开着，或查不到有没有，这次先不删") }
-            return result(.done, (f.irreplaceable ? "已删除（不能撤销）" : "已删除（可再生，不能撤销）") + (inUse > 0 ? "，\(inUse) 个有程序打开着没删" : ""),
-                          freedBytes: bytes)
+            if inUse == items.count { return result(.skipped, "有程序打开着，或查不到有没有，这次先不删") }
+            if inUse + changed == items.count { return result(.skipped, "检查后位置变了或打不开，这次不删") }
+            return result(.done, (f.irreplaceable ? "已删除（不能撤销）" : "已删除（可再生，不能撤销）") + (inUse > 0 ? "，\(inUse) 个有程序打开着没删" : "")
+                          + (changed > 0 ? "，\(changed) 个检查后位置变了或打不开没删" : ""), freedBytes: bytes)
 
         case .command(let args):
             if !allowCommands { return result(.skipped, "沙盒模式不运行清理命令（它会作用在真实电脑上）") }
@@ -408,26 +441,9 @@ public struct Cleaner {
     }
 
     /// 打开临时目录和它的暂存目录，之后挪、删都按这两个句柄来：路径中途被换成链接也找不偏。
-    /// 暂存目录从主目录起逐层按句柄打开，任何一层是链接都不进（第 4 轮审查 P0-1）；缺的层用 0700 建
     private func openTempDirs(_ root: URL, create: Bool) -> (root: Int32, stage: Int32, stageURL: URL)? {
         let stage = tempStaging(root)
-        let home = safety.home.path
-        guard stage.path.hasPrefix(home + "/") else { return nil }
-        let parts = stage.path.dropFirst(home.count + 1).split(separator: "/").map(String.init)
-        var fd = open(home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
-        for part in parts {
-            var next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            if next < 0 && errno == ENOENT && create, mkdirat(fd, part, 0o700) == 0 || errno == EEXIST {
-                next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            }
-            close(fd)
-            guard next >= 0 else { return nil }
-            fd = next
-        }
-        // 暂存目录只能是自己的、别人写不进
-        var st = stat()
-        guard fstat(fd, &st) == 0, st.st_uid == getuid(), st.st_mode & (S_IWGRP | S_IWOTH) == 0 else { close(fd); return nil }
+        guard let fd = openStaging(stage, create: create) else { return nil }
         let r = TempProfiles.openDir(root.path)
         guard r >= 0 else { close(fd); return nil }
         // 临时目录是 realpath 过的，路径上没有链接；再核一次手里打开的就是它
@@ -501,7 +517,7 @@ public struct Cleaner {
         defer { close(dirs.root); close(dirs.stage) }
         guard let lock = lockTempStage(dirs.stage) else { return result(.skipped, "另一个清理正在处理测试浏览器的临时配置，这次不删", 0) }
         defer { close(lock) }
-        guard let before = TempProfiles.processes(runner) else { return result(.skipped, "查不到有没有浏览器在用，这次不删", 0) }
+        guard let before = ProcessTable.list(runner) else { return result(.skipped, "查不到有没有浏览器在用，这次不删", 0) }
         var moved: [(orig: URL, staged: String, id: TempProfiles.Identity)] = [], kept = 0, stuck: [String] = [], foreign = 0
 
         /// 放回原处；放不回就留着「核对中-」的名字，下次清理再试
@@ -530,7 +546,7 @@ public struct Cleaner {
                 batchIDs.formUnion(r.fileIDs) // 同一批里共用的硬链接只计一次；前一个没删成时少算，不会多算
                 return r
             }
-            let processes = TempProfiles.processes(runner), open = TempProfiles.openFiles(runner)
+            let processes = ProcessTable.list(runner), open = TempProfiles.openFiles(runner)
             // 暂存目录这期间被换掉（挪走、换成链接）：路径上查到的不是手里这个，查的结果不作数，全部放回
             let heldStage = TempProfiles.identity(fd: dirs.stage), pathStage = TempProfiles.identity(dirs.stageURL)
             let stageIntact = stagingUsable && heldStage != nil && heldStage == pathStage
@@ -573,21 +589,6 @@ public struct Cleaner {
         let note = notes.isEmpty ? "" : "，" + notes.joined(separator: "；")
         if problems { return result(.failed, "删了 \(deleted) 个（可再生，不能撤销）" + note, bytes) }
         return result(.done, "已删除（可再生，不能撤销）" + note, bytes)
-    }
-
-    /// 里面有只读目录时（旧的发布版本常这样设）先给目录加上写权限再删。只动要删的这棵树里的真目录，不跟着链接走
-    private func removeEvenReadOnly(_ u: URL) throws {
-        let fm = FileManager.default
-        do { try fm.removeItem(at: u) } catch {
-            func unlock(_ d: URL) {
-                var st = stat()
-                guard lstat(d.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return }
-                if st.st_mode & S_IWUSR == 0 || st.st_mode & S_IXUSR == 0 { chmod(d.path, st.st_mode | S_IRWXU) }
-                for name in (try? fm.contentsOfDirectory(atPath: d.path)) ?? [] { unlock(d.appendingPathComponent(name)) }
-            }
-            unlock(u)
-            try fm.removeItem(at: u)
-        }
     }
 
     /// 撤销结果里「放回成功」那几行的开头；应用靠它数放回了几项

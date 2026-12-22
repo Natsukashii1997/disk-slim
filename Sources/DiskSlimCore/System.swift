@@ -147,6 +147,17 @@ public func allocatedSize(_ url: URL, olderThan cutoff: Date) -> Int64 {
     return total
 }
 
+/// 进程表
+public enum ProcessTable {
+    /// `ps -axo command` 的输出。失败、空的、只有表头的、全是空行的、最后一行没收尾（可能被截断）的都算查不到，返回 nil；
+    /// 调用方当作在用，不当作没人用（G-39）。要看「有没有程序在用」的地方都从这里读，不各自判断（issue #47）
+    public static func list(_ runner: CommandRunner) -> String? {
+        let r = runner.run(["ps", "-axo", "command"], cwd: nil)
+        let lines = r.output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return r.status == 0 && r.output.hasSuffix("\n") && lines.contains(where: { $0 != "COMMAND" }) ? r.output : nil
+    }
+}
+
 /// 本用户的程序现在打开着哪些文件
 public enum OpenFiles {
     /// 查不到（`lsof` 起不来、超时、什么都没输出）时返回 nil，调用方当作在用，不当作没人用（G-39）。
