@@ -88,7 +88,7 @@ single-context：根目录 `GLOSSARY.md` 与 `docs/adr/`，用到时再建。见
   - 可清理：各项目 `.claude/worktrees/*/target`（Claude 会话 worktree 里的 Rust 构建产物）；系统临时目录里截图、测试脚本留下的浏览器配置目录（`TempProfiles.swift`，issue #45，只看名字、形状和修改时间，不读内容）。多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>` 只列大小、不删（`BuildScanner.swift`，issue #42），只有里面 6 小时以上没编译过的增量编译缓存可以清（`IncrementalCaches.swift`，issue #49，只看名字、形状、修改时间和锁，不读内容）。
   - 内存（第 11 批，定义在 `Memory.swift`、`MemoryPlan.swift`）：Claude 桌面版的 Claude Code 会话进程（`…/claude-code/…/MacOS/claude`）连同插件进程，只统计内存和 CPU 时间，不读对话内容、命令行参数和环境变量；用户在「要你说一句」点「收掉」时给闲着 12 小时以上的会话进程发 SIGTERM，下次发消息桌面版自动续上。
 - 对外开放：无 AI 接口（没有 MCP）。`~/Library/Application Support/disk-slim/status.json` 和 `diskslim://panel/toggle` 链接只给驿窗挂件读状态、开面板，不是给 AI 的接口。
-- 第一次加 AI 功能时，按全局规则 P-13（`~/.claude/CLAUDE.md` 第 14 节「应用里的 AI 接入写进设置」）补设置栏，并改写本节。
+- 第一次加 AI 功能时，按全局规则 P-13（agent-kit `docs/AI接入规范.md`）补设置栏，并改写本节。
 
 ## 交接格式
 
