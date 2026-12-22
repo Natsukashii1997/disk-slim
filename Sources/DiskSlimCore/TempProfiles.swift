@@ -145,6 +145,21 @@ public enum TempProfiles {
     /// 只读打开一个目录，最后一层是链接就失败
     static func openDir(_ path: String) -> Int32 { open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
 
+    /// 从 `base` 起按句柄一层层打开 `parts`，哪一层是链接（含 `base` 自己）都打不开；`create`：缺的层用 0700 建。失败为 -1
+    static func openChain(_ base: String, _ parts: [String], create: Bool = false) -> Int32 {
+        var fd = openDir(base)
+        for part in parts {
+            guard fd >= 0 else { return -1 }
+            var next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if next < 0 && errno == ENOENT && create, mkdirat(fd, part, 0o700) == 0 || errno == EEXIST {
+                next = openat(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            close(fd)
+            fd = next
+        }
+        return fd
+    }
+
     /// 排他改名：目标已经在（哪怕是空目录）就失败，不顶掉别人的东西。两边都按目录句柄找，路径中途被换成链接也找不偏
     static func move(_ fromFD: Int32, _ from: String, _ toFD: Int32, _ to: String) -> Bool {
         renameatx_np(fromFD, from, toFD, to, UInt32(RENAME_EXCL)) == 0
@@ -169,12 +184,18 @@ public enum TempProfiles {
         return fstatat(fd, "Default", &st, AT_SYMLINK_NOFOLLOW) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
     }
 
-    /// 删掉 parentFD 下名叫 name 的目录。先打开它，确认就是核对过的那一个（设备号 + 节点号）、还是配置目录的样子，
+    /// 删掉 parentFD 下名叫 name 的目录。先打开它，确认就是核对过的那一个（设备号 + 节点号）、过得了 check（默认是还像配置目录），
     /// 再按句柄往下删，不跟链接走。名字中途被换掉：打开的不是它就不删；最后删空目录前再认一次名字对应的还是它
-    static func removeTree(at parentFD: Int32, _ name: String, expect: Identity, hook: RemovalHook? = nil) -> Bool {
+    static func removeTree(at parentFD: Int32, _ name: String, expect: Identity, check: (Int32) -> Bool = { looksLikeProfile(fd: $0) },
+                           hook: RemovalHook? = nil) -> Bool {
+        // 自己读不了、进不去的（权限位去掉了）先加上，不然打不开
+        var st = stat()
+        if fstatat(parentFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0, Identity(dev: st.st_dev, ino: st.st_ino) == expect, st.st_mode & S_IRWXU != S_IRWXU {
+            fchmodat(parentFD, name, (st.st_mode & 0o7777) | S_IRWXU, AT_SYMLINK_NOFOLLOW)
+        }
         let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
-        guard identity(fd: fd) == expect, looksLikeProfile(fd: fd) else { close(fd); return false }
+        guard identity(fd: fd) == expect, check(fd) else { close(fd); return false }
         let ok = removeContents(fd, dev: expect.dev, hook: hook)
         close(fd)
         return ok && identity(at: parentFD, name) == expect && unlinkat(parentFD, name, AT_REMOVEDIR) == 0
@@ -225,13 +246,6 @@ public enum TempProfiles {
 
     // MARK: 在不在用
 
-    /// 进程表（`ps -axo command`）。失败、空的、只有表头的、最后一行没收尾（可能被截断）的都算查不到
-    static func processes(_ runner: CommandRunner) -> String? {
-        let r = runner.run(["ps", "-axo", "command"], cwd: nil)
-        let lines = r.output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return r.status == 0 && r.output.hasSuffix("\n") && lines.contains(where: { $0 != "COMMAND" }) ? r.output : nil
-    }
-
     /// 打开着的文件。和 `OpenFiles.list` 一样，另外输出没以换行结尾的（最后一条可能被截断）也算查不到
     static func openFiles(_ runner: CommandRunner) -> [String]? {
         let r = runner.run(["/usr/sbin/lsof", "-n", "-w", "-u", String(getuid()), "-Fn"], cwd: nil)
@@ -275,7 +289,7 @@ public enum TempProfiles {
     }
 
     /// 还不能删的原因；空表示可以删。查不到的一律当在用（G-39）
-    /// - processes：`processes(_:)` 的结果；按目录名比（随机串，`ps` 里写的是 `/var/…`，和真实路径对不上）
+    /// - processes：`ProcessTable.list(_:)` 的结果；按目录名比（随机串，`ps` 里写的是 `/var/…`，和真实路径对不上）
     /// - open：`openFiles(_:)` 的结果
     /// - name：按哪个名字查进程（挪进暂存目录后传原来的名字）
     static func blockers(_ dir: URL, processes: String?, open: [String]?, now: Date, name: String? = nil,
@@ -318,7 +332,7 @@ public struct TempProfileScanner {
         let candidates = names.filter(TempProfiles.nameMatches).map { root.appendingPathComponent($0) }
             .filter { TempProfiles.allows($0.path, root: root) }
         if candidates.isEmpty { return [] }
-        let processes = TempProfiles.processes(runner)
+        let processes = ProcessTable.list(runner)
         let open = TempProfiles.openFiles(runner)
         let eligible = candidates.filter { TempProfiles.blockers($0, processes: processes, open: open, now: now).isEmpty }
             .map(\.path).sorted()

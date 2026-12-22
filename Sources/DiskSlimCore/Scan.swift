@@ -101,7 +101,7 @@ public struct Scan {
         }
         // 临时目录里的浏览器配置：扫描后又被浏览器用上、又写过的不删（按现在的时间判，扫描结果最长可能是 1 小时前的）
         if f.kind == .tempProfile {
-            let processes = TempProfiles.processes(runner)
+            let processes = ProcessTable.list(runner)
             let open = TempProfiles.openFiles(runner)
             for dir in urls {
                 let reasons = TempProfiles.blockers(dir, processes: processes, open: open, now: now)
@@ -113,9 +113,9 @@ public struct Scan {
             let safety = SafetyGuard(home: home, workRoot: workRoot, isolated: isolated)
             if safety.mustBeIdle(f), let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
             for dir in urls where BuildScanner.allows(dir.path, home: home, workRoot: workRoot) {
-                let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-                var reasons = BuildScanner.blockers(dir, runner: runner, openPaths: WorktreeScanner.openPaths(runner), processes: ps.output, now: now)
-                if ps.status != 0 || ps.output.isEmpty { reasons.append("查不到有没有在编译") }
+                let processes = ProcessTable.list(runner)
+                var reasons = BuildScanner.blockers(dir, runner: runner, openPaths: WorktreeScanner.openPaths(runner), processes: processes ?? "", now: now)
+                if processes == nil { reasons.append("查不到有没有在编译") }
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
             }
             for target in urls where target.path.hasPrefix(workRoot.path + "/") && target.lastPathComponent == "target"

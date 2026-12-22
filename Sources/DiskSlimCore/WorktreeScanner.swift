@@ -24,8 +24,7 @@ public struct WorktreeScanner {
         let fm = FileManager.default
         let projects = ((try? fm.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        let ps = runner.run(["ps", "-axo", "command"], cwd: nil)
-        let processes = ps.output, psFailed = ps.status != 0 || ps.output.isEmpty
+        let processes = ProcessTable.list(runner)
         let openPaths = Self.openPaths(runner)
         var found: [Finding] = []
 
@@ -43,8 +42,8 @@ public struct WorktreeScanner {
             for wt in worktrees {
                 let target = wt.appendingPathComponent("target")
                 var reasons = blockers(wt: wt, target: target)
-                reasons += Self.inUse(wt, target: target, locked: locked, openPaths: openPaths, processes: processes, now: now)
-                if psFailed { reasons.append("查不到有没有在编译") }
+                reasons += Self.inUse(wt, target: target, locked: locked, openPaths: openPaths, processes: processes ?? "", now: now)
+                if processes == nil { reasons.append("查不到有没有在编译") }
                 let title = "\(project.lastPathComponent) · \(wt.lastPathComponent)"
                 let built = BeijingTime.monthDay(Self.lastBuilt(target) ?? now)
                 let landed = landedReason(wt, merged: merged)
