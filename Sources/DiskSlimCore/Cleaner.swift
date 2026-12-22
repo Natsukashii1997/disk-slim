@@ -130,6 +130,9 @@ public struct Cleaner {
     var beforeRemovingTempItem: TempProfiles.RemovalHook?
     /// 删旧增量缓存时逐项删之前调一下（只给测试用）
     var beforeRemovingCacheItem: TempProfiles.RemovalHook?
+    /// 直接删除时，把目录挪进暂存目录前、后各调一下（只给测试用，好在这一刻把路径里的一层换掉）
+    enum MoveStep { case before, after }
+    var aroundMovingItem: ((MoveStep, URL) -> Void)?
 
     public init(safety: SafetyGuard, runner: CommandRunner = ProcessRunner(), trasher: Trasher = SystemTrasher(),
                 log: OperationLog, newMeter: @escaping () -> SizeMeter = { SizeMeter() },
@@ -295,10 +298,12 @@ public struct Cleaner {
                 let measurement = meter.measure(u)
                 // 只用 rename(2)：同卷瞬间完成；跨卷（EXDEV）或暂存目录不可用时不复制，改为持锁原地删
                 let staged = staging.appendingPathComponent(UUID().uuidString)
+                aroundMovingItem?(.before, u)
                 let moved = stagingUsable
                     && (try? fm.createDirectory(at: staging, withIntermediateDirectories: true)) != nil
                     && stagingUsable
                     && rename(u.path, staged.path) == 0
+                if moved { aroundMovingItem?(.after, u) }
                 if moved { WorktreeScanner.release(locks) }
                 defer { if !moved { WorktreeScanner.release(locks) } }
                 do {
