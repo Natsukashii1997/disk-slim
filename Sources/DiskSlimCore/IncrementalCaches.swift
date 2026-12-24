@@ -11,7 +11,7 @@ import Foundation
 ///
 /// 删的时候不按名字原地删：拿住锁、重新读一遍清单，把会话目录排他改名挪进本应用自己的暂存目录，核对挪进来的正是清单里那一个、
 /// 里面一项不多一项不少，才逐个删文件；对不上就改名成「没删完-…」留给人看，不往下删。外层 `<crate>-<hash>` 目录留着
-/// （rustc 先认外层目录再建锁，删它会撞上刚开始的编译）。共用目录别的地方照旧只看不删（issue #44）。
+/// （rustc 先认外层目录再建锁，删它会撞上刚开始的编译）。共用目录整个删是另一项（`BuildScanner.sharedBlockers`，issue #56）。
 public enum IncrementalCaches {
     /// 这么久没写过才算这一份不用了
     static let idleSeconds: TimeInterval = 6 * 3600

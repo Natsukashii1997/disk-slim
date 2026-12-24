@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import DiskSlimCore
 
-/// 多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（issue #42）：只列大小、不删。
-/// 三轮独立审查（Codex，受审 4ed3f83、879988f、70a448c）后定为先只展示，删除等 #44 修好再开。
+/// 多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（issue #42）：没人在编译、没人打开着、2 小时没动过才能整个删（issue #56），
+/// 不进自动清理。原来只展示不删，#44 修好后放开。
 @Suite struct SharedBuildDirTests {
     let t = TempDir()
     var home: URL { t.url }
@@ -13,7 +13,7 @@ import Testing
     func quiet() -> FakeRunner {
         let run = FakeRunner()
         run.on(0, "/usr/bin/login\n") { a, _ in a.first == "ps" }
-        run.on(0, "n/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        run.on(0, "p1\nn/usr/bin/login\n") { a, _ in a.first == "/usr/sbin/lsof" }
         return run
     }
 
@@ -29,6 +29,7 @@ import Testing
         let base = ".cargo/build/\(name)"
         t.file("\(base)/debug/deps/libfoo.rlib", bytes: 100, modified: at)
         t.file("\(base)/debug/.cargo-build-lock", bytes: 0, modified: at)
+        t.setModified(t.url.appendingPathComponent("\(base)/debug/deps"), at)
         if tag { writeTag("\(base)/CACHEDIR.TAG") }
         return t.url.appendingPathComponent(base)
     }
@@ -37,12 +38,12 @@ import Testing
         BuildScanner(home: home, workRoot: workRoot ?? work, now: now, runner: run ?? quiet(), minBytes: 0).scan()
     }
 
-    func finding(_ path: String) -> Finding {
-        Finding(area: .hidden, category: Category.idleProjectBuild, title: "x", detail: "", paths: [path], bytes: 1,
+    func finding(_ path: String, category: String = Category.idleProjectBuild) -> Finding {
+        Finding(area: .hidden, category: category, title: "x", detail: "", paths: [path], bytes: 1,
                 risk: .safe, suggested: true, cleanup: .remove)
     }
 
-    @Test func 列出大小_只看不删() throws {
+    @Test func 没在用_默认勾选_不进自动清理() throws {
         make()
         let found = scan()
         let f = try #require(found.first)
@@ -52,8 +53,10 @@ import Testing
         #expect(friendlyName(f) == "编译文件 · postpane（共用）")
         #expect(f.bytes > 0)
         #expect(f.kind == .projectBuild)
-        #expect(!f.suggested && f.cleanup == Cleanup.none)
-        #expect(f.detail.contains("只看不删"))
+        #expect(f.suggested && f.cleanup == .remove && f.risk == .confirm)
+        #expect(f.bucket(now: now) == .picked)
+        #expect(f.bucket(now: now, kept: true) == .keep)
+        #expect(!f.irreplaceable)
         #expect(Alerts.autoCleanPicks(found).isEmpty)
     }
 
@@ -63,21 +66,142 @@ import Testing
         t.file("work/p/target/debug/app", bytes: 100, modified: daysAgo(10))
         writeTag("work/p/target/CACHEDIR.TAG")
         let found = scan().filter { $0.paths == [shared.path] }
-        #expect(found.count == 1 && found.allSatisfy { !$0.suggested && $0.cleanup == Cleanup.none })
+        #expect(found.count == 1 && found.allSatisfy { $0.suggested && $0.cleanup == .remove })
         #expect(Alerts.autoCleanPicks(found).isEmpty)
     }
 
-    @Test func 安全门和清理器都不放行这个位置() {
+    /// 在用、查不到、刚编译过：只列不勾，也清不了
+    func expectBlocked(_ run: FakeRunner, _ why: String) {
+        let f = scan(run).first
+        #expect(f?.suggested == false && f?.cleanup == Cleanup.none && f?.detail.contains(why) == true, "\(why)：\(f?.detail ?? "没列")")
+        #expect(BuildScanner.sharedBlockers(shared, runner: run, now: now) == [why])
+    }
+
+    @Test func 有编译程序在跑_不勾() {
         make()
+        for line in ["/Users/x/.rustup/toolchains/stable/bin/cargo build", "rustc --crate-name a", "cargo test"] {
+            let run = FakeRunner()
+            run.on(0, "/usr/bin/login\n\(line)\n") { a, _ in a.first == "ps" }
+            expectBlocked(run, "正在编译")
+        }
+    }
+
+    @Test func cargo的锁被拿着_不勾() throws {
+        make()
+        let fd = open(shared.appendingPathComponent("debug/.cargo-build-lock").path, O_RDWR)
+        try #require(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+        defer { close(fd) }
+        expectBlocked(quiet(), "正在编译")
+    }
+
+    @Test func 有程序打开着里面的文件_不勾() {
+        make()
+        let run = FakeRunner()
+        run.on(0, "/usr/bin/login\n") { a, _ in a.first == "ps" }
+        run.on(0, "n/usr/bin/login\nn\(shared.path)/debug/deps/libfoo.rlib\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        expectBlocked(run, "有程序打开着里面的文件")
+    }
+
+    @Test func 查不到就当在用() {
+        make()
+        let noPs = FakeRunner(), noLsof = FakeRunner()
+        noPs.on(1, "") { a, _ in a.first == "ps" }
+        noLsof.on(0, "/usr/bin/login\n") { a, _ in a.first == "ps" }
+        noLsof.on(1, "") { a, _ in a.first == "/usr/sbin/lsof" }
+        expectBlocked(noPs, "查不到有没有在编译")
+        expectBlocked(noLsof, WorktreeScanner.unknownUse)
+    }
+
+    @Test func 两小时内编译过_看不出时间_不勾() throws {
+        make(at: now.addingTimeInterval(-3600))
+        expectBlocked(quiet(), WorktreeScanner.recentlyBuiltReason)
+        try FileManager.default.removeItem(at: shared.appendingPathComponent("debug/deps"))
+        t.file(".cargo/build/postpane/debug/x", bytes: 100)
+        expectBlocked(quiet(), "看不出最后什么时候编译的")
+    }
+
+    // MARK: 安全门和清理
+
+    func cleaner(_ run: FakeRunner? = nil) -> Cleaner {
+        Scan(home: home, workRoot: work, meta: FakeMetadata(), runner: run ?? quiet(), memory: { nil }).cleaner()
+    }
+
+    @Test func 安全门只放行共用目录这一层_别的分类名混不进来() throws {
+        make()
+        make("notag", tag: false)
         let g = SafetyGuard(home: home, workRoot: work)
+        #expect(g.refusal(for: finding(shared.path, category: Category.sharedBuild)) == nil)
+        t.file("work/p/target/debug/app")
+        writeTag("work/p/target/CACHEDIR.TAG")
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".cargo/build/link"), withDestinationURL: shared)
+        for p in [".cargo/build", ".cargo", ".cargo/registry", ".cargo/build/postpane/debug", ".cargo/build/notag", ".cargo/build/link",
+                  ".cargo/build/none", ".cargo/build/postpane/../postpane", ".cargo/BUILD/postpane", "work/p/target"] {
+            #expect(g.refusal(for: finding(home.appendingPathComponent(p).path, category: Category.sharedBuild)) != nil, "\(p)")
+        }
         for p in [".cargo/build/postpane", ".cargo/build", ".cargo", ".cargo/registry"] {
             #expect(g.refusal(for: finding(home.appendingPathComponent(p).path)) != nil, "\(p)")
         }
-        // 主目录和工作根设成同一个，也不放行
         #expect(SafetyGuard(home: home, workRoot: home).refusal(for: finding(shared.path)) != nil)
-        let c = Cleaner(safety: g, runner: quiet(), trasher: FakeTrasher(dir: t.url.appendingPathComponent("Trash")), log: .standard(home: home))
-        #expect(c.clean([finding(shared.path)]).items.first?.outcome == .failed)
+        let c = cleaner().clean([finding(shared.path)])
+        #expect(c.items.first?.outcome == .failed)
         #expect(FileManager.default.fileExists(atPath: shared.appendingPathComponent("debug/deps/libfoo.rlib").path))
+    }
+
+    @Test func 从扫描到清理_整个删掉_旁边的不动() throws {
+        make(at: Date().addingTimeInterval(-86_400))
+        let other = make("other", at: Date())
+        let found = BuildScanner(home: home, workRoot: work, now: Date(), runner: quiet(), minBytes: 0).scan().filter(\.suggested)
+        #expect(found.map(\.paths) == [[shared.path]])
+        let r = try #require(cleaner().clean(found).items.first)
+        #expect(r.outcome == .done && r.freedBytes > 0, "\(r.message)")
+        #expect(!FileManager.default.fileExists(atPath: shared.path))
+        #expect(FileManager.default.fileExists(atPath: other.appendingPathComponent("debug/deps/libfoo.rlib").path))
+    }
+
+    @Test func 扫描后开始编译_又编译过_被打开_都不删() throws {
+        make(at: Date().addingTimeInterval(-86_400))
+        let f = finding(shared.path, category: Category.sharedBuild)
+        let lib = shared.appendingPathComponent("debug/deps/libfoo.rlib")
+        let compiling = FakeRunner(), opened = FakeRunner()
+        compiling.on(0, "/usr/bin/login\ncargo build\n") { a, _ in a.first == "ps" }
+        opened.on(0, "/usr/bin/login\n") { a, _ in a.first == "ps" }
+        opened.on(0, "n/usr/bin/login\nn\(lib.path)\n") { a, _ in a.first == "/usr/sbin/lsof" }
+        for run in [compiling, opened] { #expect(cleaner(run).clean([f]).items.first?.outcome == .skipped) }
+        t.setModified(lib, Date())
+        #expect(cleaner().clean([f]).items.first?.outcome == .skipped)
+        #expect(FileManager.default.fileExists(atPath: lib.path))
+    }
+
+    @Test func 检查后被换成链接_不删别处() throws {
+        make(at: Date().addingTimeInterval(-86_400))
+        let build = home.appendingPathComponent(".cargo/build"), away = home.appendingPathComponent("away")
+        t.file("elsewhere/postpane/keep.txt")
+        var c = cleaner()
+        c.aroundMovingItem = { step, _ in
+            guard step == .before else { return }
+            try? FileManager.default.moveItem(at: build, to: away)
+            try? FileManager.default.createSymbolicLink(at: build, withDestinationURL: self.t.url.appendingPathComponent("elsewhere"))
+        }
+        let r = try #require(c.clean([finding(shared.path, category: Category.sharedBuild)]).items.first)
+        #expect(r.outcome != .done, "\(r.message)")
+        #expect(FileManager.default.fileExists(atPath: t.url.appendingPathComponent("elsewhere/postpane/keep.txt").path))
+        #expect(FileManager.default.fileExists(atPath: away.appendingPathComponent("postpane/debug/deps/libfoo.rlib").path))
+    }
+
+    @Test func 旧增量缓存和整个目录一起清_先清缓存_两项都成() throws {
+        let at = Date().addingTimeInterval(-86_400)
+        make(at: at)
+        let crate = ".cargo/build/postpane/debug/incremental/agent_hud_core-027kqlbdn6dtt"
+        let session = "s-hp184a0xy0-007ia5l-2shg5fji7orhd2tdnfyp7e5k8"
+        for f in ["\(session)/dep-graph.bin", "\(session)/02yd7up0wj5xn5zy1s5tk9fsj.o"] { t.file("\(crate)/\(f)", modified: at) }
+        t.file("\(crate)/s-hp184a0xy0-007ia5l.lock", bytes: 0, modified: at)
+        for d in ["\(crate)/\(session)", crate] { t.setModified(t.url.appendingPathComponent(d), at) }
+        let found = BuildScanner(home: home, workRoot: work, now: Date(), runner: quiet(), minBytes: 0).scan().filter(\.suggested)
+        #expect(Set(found.map(\.category)) == [Category.sharedBuild, Category.oldIncremental])
+        // 清单里整个目录排在前面，也要先清缓存
+        let items = cleaner().clean(found.sorted { a, _ in a.category == Category.sharedBuild }).items
+        #expect(items.map(\.outcome) == [.done, .done], "\(items.map(\.message))")
+        #expect(!FileManager.default.fileExists(atPath: shared.path))
     }
 
     @Test func 标记文件不是cargo写的_不列() throws {
@@ -116,7 +240,7 @@ import Testing
     @Test func 主目录和工作根是同一个_也只列一次() {
         make()
         let found = scan(workRoot: home).filter { $0.paths == [shared.path] }
-        #expect(found.count == 1 && found.first?.cleanup == Cleanup.none)
+        #expect(found.count == 1 && found.first?.cleanup == .remove)
     }
 
     // MARK: - 第 4 轮审查（Codex，受审 467eeaa）
@@ -158,14 +282,19 @@ import Testing
         #expect(Usage.version == 2)
     }
 
-    @Test func 安全门最前面就拒绝_任何清理方式都一样() {
+    @Test func 别的分类_别的清理方式_安全门最前面就拒绝() {
         make()
         let g = SafetyGuard(home: home, workRoot: work)
         for cleanup in [Cleanup.trash, .remove, .command(["npm", "cache", "clean", "--force"])] {
             for cat in [Category.archive, Category.oldCopies, Category.idleProjectBuild] {
                 let f = Finding(area: .hidden, category: cat, title: "x", detail: "", paths: [shared.path], bytes: 1,
                                 risk: .confirm, suggested: true, cleanup: cleanup)
-                #expect(g.refusal(for: f) == "共用编译目录只看不删", "\(cat) \(cleanup)")
+                #expect(g.refusal(for: f) == "共用编译目录不归这一类清", "\(cat) \(cleanup)")
+            }
+            if cleanup != .remove {
+                let f = Finding(area: .hidden, category: Category.sharedBuild, title: "x", detail: "", paths: [shared.path], bytes: 1,
+                                risk: .confirm, suggested: true, cleanup: cleanup)
+                #expect(g.refusal(for: f) == "这一类只能直接删除")
             }
         }
     }

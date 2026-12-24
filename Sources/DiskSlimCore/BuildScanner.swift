@@ -2,9 +2,10 @@ import Foundation
 
 /// worktree `target/` 以外的编译产物（issue #31）：项目主目录的 `target/`、`.build/`，worktree 里的 `.build/`，
 /// 以及 `~/Sandbox` 往下两层里的。2026-12-10 驿窗主目录的 `target/` 有 22 GB，静置十天，扫描一句没提。
-/// 另外列出多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（cargo 的 `build.build-dir`，issue #42），只看不删：
-/// 所有会话都在用它，删除前的检查还挡不住「检查完到真删之间被调包」（issue #44），三轮独立审查后定为先只展示。
-/// 例外是里面 rustc 的旧增量编译缓存（issue #49，规则在 `IncrementalCaches`）：单列一项，按句柄删，共用那一项扣掉这部分。
+/// 另外列出多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（cargo 的 `build.build-dir`，issue #42）：所有会话都在用它，
+/// 所以要整台电脑上没有编译程序在跑、2 小时内没编译过、没有程序打开着才默认勾选（`sharedBlockers`）；不进自动清理。
+/// 原来只看不删，等「检查完到真删之间被调包」修好（issue #44，PR #51）才放开（issue #56）。
+/// 里面 rustc 的旧增量编译缓存（issue #49，规则在 `IncrementalCaches`）单列一项，共用那一项扣掉这部分；它可以自动清理。
 ///
 /// 只删编译产物这一个目录，代码和没提交的改动都不碰。三条都满足才算：
 /// - 是编译产物：有对应的清单文件（`Cargo.toml` / `Package.swift`），目录里有工具写的 `CACHEDIR.TAG`，并且 git 没有跟踪它；
@@ -71,15 +72,35 @@ public struct BuildScanner {
         return n > 0 && String(decoding: buf[0..<n], as: UTF8.self).hasPrefix(cacheDirSignature)
     }
 
-    /// 共用目录：整个只列、不删（`cleanup: .none`，安全门也不放行这个位置）；里面的旧增量缓存另列一项，可以删（issue #49）
+    /// 允许整个删的共用目录：正是 `~/.cargo/build/<名字>` 这一层，是目录、一路没有链接、里面有 cargo 写的标记
+    static func allowsShared(_ path: String, home: URL) -> Bool {
+        let u = URL(fileURLWithPath: path)
+        var st = stat()
+        return path == sharedRoot(home).appendingPathComponent(u.lastPathComponent).path && safeName(u.lastPathComponent)
+            && !hasSymlink(path, under: home) && lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+            && tagIsCargo(u.appendingPathComponent("CACHEDIR.TAG"))
+    }
+
+    /// 共用目录现在不能删的原因，空表示能删；扫描时和执行前复核都用。
+    /// 命令行里看不出是哪个工作目录在往共用目录里编译，所以只要有编译程序在跑就当在用
+    static func sharedBlockers(_ dir: URL, runner: CommandRunner, now: Date) -> [String] {
+        let compilers = tools[0].compilers
+        guard let processes = ProcessTable.list(runner) else { return ["查不到有没有在编译"] }
+        if WorktreeScanner.cargoBusy(dir) || processes.split(separator: "\n").contains(where: { line in compilers.contains { WorktreeScanner.runs(line, $0) } }) {
+            return ["正在编译"]
+        }
+        guard let last = sharedLastBuilt(dir) else { return ["看不出最后什么时候编译的"] }
+        if now.timeIntervalSince(last) < WorktreeScanner.quietSeconds { return [WorktreeScanner.recentlyBuiltReason] }
+        guard let open = OpenFiles.list(runner) else { return [WorktreeScanner.unknownUse] }
+        return OpenFiles.inUse([dir], open: open) == nil ? [] : ["有程序打开着里面的文件"]
+    }
+
+    /// 共用目录：没在用的整个默认勾选；里面的旧增量缓存另列一项（issue #49）
     func sharedFindings() -> [Finding] {
         let root = Self.sharedRoot(home)
         // 路径从主目录拼出来：列目录给的写法可能被系统改过（临时目录 /var → /private/var）
         return Self.subdirs(root).map { root.appendingPathComponent($0.lastPathComponent) }.flatMap { dir -> [Finding] in
-            var st = stat()
-            guard Self.safeName(dir.lastPathComponent), !hasSymlink(dir.path, under: home),
-                  lstat(dir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR,
-                  Self.tagIsCargo(dir.appendingPathComponent("CACHEDIR.TAG")) else { return [] }
+            guard Self.allowsShared(dir.path, home: home) else { return [] }
             var bytes = sizeOf(dir)
             var out: [Finding] = []
             let old = IncrementalCaches.eligible(shared: dir, home: home, runner: runner, now: now)
@@ -92,9 +113,11 @@ public struct BuildScanner {
             }
             if bytes < minBytes { return out }
             let built = Self.sharedLastBuilt(dir).map(BeijingTime.monthDay) ?? "日期不明"
+            let reasons = Self.sharedBlockers(dir, runner: runner, now: now), free = reasons.isEmpty
             return [Finding(area: .hidden, category: Category.sharedBuild, title: "\(dir.lastPathComponent)（共用）",
-                            detail: "各个工作目录共用，最后编译 \(built)；先只看不删，删除前的检查还没做全" + (out.isEmpty ? "" : "（旧增量缓存另列）"),
-                            paths: [dir.path], bytes: bytes, risk: .confirm, suggested: false, cleanup: .none)] + out
+                            detail: "各个工作目录共用，最后编译 \(built)；" + (free ? "代码不动，下次编译会从头来，慢几分钟" : reasons.joined(separator: "；"))
+                                + (out.isEmpty ? "" : "（旧增量缓存另列）"),
+                            paths: [dir.path], bytes: bytes, risk: .confirm, suggested: free, cleanup: free ? .remove : .none)] + out
         }
     }
 

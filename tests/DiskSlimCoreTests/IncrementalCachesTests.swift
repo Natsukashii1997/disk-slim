@@ -534,7 +534,7 @@ import Testing
             #expect(g.refusal(for: item([bad])) != nil, "\(bad)")
         }
         #expect(g.refusal(for: item([ok.path, deps.path])) != nil, "一条不对整项拒绝")
-        // 共用目录别的地方照旧只看不删
+        // 换个分类名混不进来
         let other = Finding(area: .hidden, category: Category.idleProjectBuild, title: "x", detail: "", paths: [ok.path], bytes: 1,
                             risk: .safe, suggested: true, cleanup: .remove)
         #expect(g.refusal(for: other) != nil)

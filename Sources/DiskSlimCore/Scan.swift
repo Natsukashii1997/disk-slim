@@ -28,7 +28,7 @@ public struct Scan {
         let start = Date()
         let known = applyDecisions(
             DownloadsScanner(root: home.appendingPathComponent("Downloads"), now: now, meta: meta).scan()
-            // `~/.cargo/build` 里的只有共用目录那一条（只看不删）能出现；工作根设到 `~/.cargo` 时 worktree 规则也会认到里面，去掉（审查 #42 第 6 轮 P2）
+            // `~/.cargo/build` 里的只有共用目录那两条能出现；工作根设到 `~/.cargo` 时 worktree 规则也会认到里面，去掉（审查 #42 第 6 轮 P2）
             + WorktreeScanner(workRoot: workRoot, now: now, runner: runner).scan().filter { f in !f.paths.contains { BuildScanner.underShared($0, home: home) } }
             + BuildScanner(home: home, workRoot: workRoot, now: now, runner: runner).scan()
             + applyHistory(applyAvailability(KnownPlacesScanner(home: home, now: now, openFiles: { OpenFiles.list(runner) }).scan(), runner: runner),
@@ -105,6 +105,13 @@ public struct Scan {
             let open = TempProfiles.openFiles(runner)
             for dir in urls {
                 let reasons = TempProfiles.blockers(dir, processes: processes, open: open, now: now)
+                if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
+            }
+        }
+        // 共用编译目录：扫描后又有人开始编译、又编译过的不删
+        if f.category == Category.sharedBuild {
+            for dir in urls {
+                let reasons = BuildScanner.sharedBlockers(dir, runner: runner, now: now)
                 if !reasons.isEmpty { return "扫描后情况变了（\(reasons.joined(separator: "、"))），这次不删" }
             }
         }

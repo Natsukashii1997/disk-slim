@@ -27,7 +27,7 @@ final class FloatingBall: NSObject {
     /// 上次因为点了面板外面而收起：点在哪、什么时候。点驿窗挂件那一下也会触发它（PanelToggle）
     private var lastOutside: PanelToggle.OutsideClick?
     /// 应用是被链接叫起来的、悬浮球还没启动时先记下，启动后再处理
-    private var pendingAnchor: CGRect?
+    private var pending: (anchor: CGRect, clean: Bool)?
 
     var panelOpen: Bool { panel.isOpen }
 
@@ -51,15 +51,19 @@ final class FloatingBall: NSObject {
             }
         }
         // 应用是被链接叫起来的：排在上面两个订阅的初值之后再开面板，免得刚开就被「球关着」收掉
-        if let a = pendingAnchor {
-            pendingAnchor = nil
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.toggle(from: a) } }
+        if let p = pending {
+            pending = nil
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.linked(from: p.anchor, clean: p.clean) } }
         }
     }
 
-    /// 第 9 批：驿窗挂件被点了（diskslim://panel/toggle）。`anchor` 是挂件的位置，已换成 AppKit 屏幕坐标
-    func toggle(from anchor: CGRect) {
-        guard store != nil else { pendingAnchor = anchor; return }
+    /// 收到链接：开、收面板（驿窗挂件，第 9 批），或者打开面板直接清（数码世界的轮盘）。`anchor` 已换成 AppKit 屏幕坐标
+    func linked(from anchor: CGRect, clean: Bool) {
+        guard let store else { pending = (anchor, clean); return }
+        if clean {
+            if !panelOpen { openPanel(anchor: anchor) }
+            return store.cleanPicked()
+        }
         switch PanelToggle.decide(isOpen: panelOpen, lastOutside: lastOutside, anchor: anchor,
                                   now: ProcessInfo.processInfo.systemUptime) {
         case .close: closePanel()
