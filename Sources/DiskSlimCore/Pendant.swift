@@ -26,13 +26,18 @@ public struct StatusFile: Codable, Equatable, Sendable {
     public var updatedAt: Date
     /// 面板开着没有：驿窗挂件的冰蓝光圈跟着它亮灭（按 Esc、点别处收起时驿窗自己不知道）
     public var panelOpen: Bool
+    /// 最近一次扫描里「替你挑好的」合计多大，数码世界的轮盘拿它写「能清多少」；没扫过、正在重扫时没有这一项
+    public var pickedBytes: Int64?
+    /// 这一版认得「直接清」的链接；旧版没有这一项，数码世界据此只给「打开面板」
+    public var cleanLink: Bool? = true
 
-    public init(disk: DiskStatus, now: Date, panelOpen: Bool = false) {
+    public init(disk: DiskStatus, now: Date, panelOpen: Bool = false, pickedBytes: Int64? = nil) {
         availableBytes = disk.availableBytes
         totalBytes = disk.totalBytes
         level = SpaceLevel(freeBytes: disk.availableBytes).name
         updatedAt = now
         self.panelOpen = panelOpen
+        self.pickedBytes = pickedBytes
     }
 
     public static func url(home: URL) -> URL {
@@ -60,14 +65,26 @@ public struct StatusFile: Codable, Equatable, Sendable {
     }
 }
 
-/// 驿窗发来的 `diskslim://panel/toggle?x=…&y=…&w=…&h=…`：挂件那颗球在屏幕上的位置，
-/// 单位是点，原点在主屏左上角、y 朝下（驿窗那边的坐标）。
+/// 别的应用发来的链接，带着面板该开在哪：单位是点，原点在主屏左上角、y 朝下。
+/// - `diskslim://panel/toggle?x=…&y=…&w=…&h=…`：开、收面板（驿窗挂件、数码世界）；
+/// - `diskslim://clean/picked?x=…&y=…&w=…&h=…`：打开面板，直接清「替你挑好的」，不出确认页（数码世界的轮盘，2026-12-24 常浩定）。
 public enum PanelLink {
     public static let scheme = "diskslim"
+    /// 直接清只认数码世界桌面应用发来的（`.trial` 是它的试装版）：网页、别的应用也能发链接，不能让它们替用户点
+    public static let cleaners: Set<String> = ["cn.personal-ai-workbench.app", "cn.personal-ai-workbench.app.trial"]
 
-    /// 解析出挂件的位置（仍是左上原点）；不是这条链接、缺参数、不是有限数或大小不合理时返回 nil
+    public enum Action: Equatable, Sendable { case toggle, clean }
+    public static func action(of url: URL) -> Action? {
+        switch (url.host?.lowercased(), url.path) {
+        case ("panel", "/toggle"): .toggle
+        case ("clean", "/picked"): .clean
+        default: nil
+        }
+    }
+
+    /// 解析出面板该开在哪（仍是左上原点）；不是这两条链接、缺参数、不是有限数或大小不合理时返回 nil
     public static func anchor(from url: URL) -> CGRect? {
-        guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == "panel", url.path == "/toggle",
+        guard url.scheme?.lowercased() == scheme, action(of: url) != nil,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
         func value(_ name: String) -> Double? {
             guard let s = items.first(where: { $0.name == name })?.value, let v = Double(s), v.isFinite else { return nil }

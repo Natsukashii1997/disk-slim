@@ -17,7 +17,7 @@ public enum Category {
     public static let idleProjectBuild = "闲置项目的编译产物"
     public static let recentProjectBuild = "最近编译过的项目编译产物"
     public static let blockedProjectBuild = "正在用的项目编译产物"
-    /// 多个工作目录共用的编译中间产物（issue #42）：只看不删
+    /// 多个工作目录共用的编译中间产物（issue #42、#56）
     public static let sharedBuild = "共用编译中间产物"
     // 已知位置
     public static let packageCache = "包管理器缓存"

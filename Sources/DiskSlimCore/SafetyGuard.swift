@@ -5,7 +5,8 @@ import Foundation
 /// - 移到废纸篓：下载文件夹第一层的项；已知位置表里标为移到废纸篓的路径本身，或逐个子目录清的子项（如 Codex 备份）。
 /// - 直接删除：`<work>/<项目>/.claude/worktrees/<名称>/target`；项目主目录和 Sandbox 里的编译产物（位置规则在 `BuildScanner`）；
 ///   已知位置表里标为直接删除的路径本身；做完事留下的两种（证据目录里超出最新 3 份的旧安装包、归档里说好要删的，规则在 `LeftoverScanner`）；
-///   临时目录第一层里测试浏览器留下的配置目录（规则在 `TempProfiles`）；共用编译目录里的旧增量缓存（规则在 `IncrementalCaches`）。
+///   临时目录第一层里测试浏览器留下的配置目录（规则在 `TempProfiles`）；共用编译目录里的旧增量缓存（规则在 `IncrementalCaches`），
+///   和没在用的共用编译目录本身（规则在 `BuildScanner`）。
 /// - 运行命令：只认已知位置表里写死的命令，而且这一项的路径必须正是表里这条命令对应的路径；
 ///   另加 Codex 自己的删会话命令，只对得上会话目录里的记录文件（是不是子任务由执行前复核再查一遍状态库）。
 /// 路径中间任何一层是符号链接一律拒绝（直接删除时最后一层也不许是链接）：防止删到允许范围以外。
@@ -34,8 +35,13 @@ public struct SafetyGuard {
             guard f.cleanup == .remove else { return "这一类只能直接删除" }
             return !f.paths.isEmpty && f.paths.allSatisfy({ IncrementalCaches.allows($0, home: home) }) ? nil : "不是共用编译目录里的旧增量缓存"
         }
-        // 多个工作目录共用的编译中间产物只看不删：这块地方不管哪种清理方式、哪条规则都不放行（issue #42、#44）
-        if f.paths.contains(where: { BuildScanner.underShared($0, home: home) }) { return "共用编译目录只看不删" }
+        // 共用编译中间产物整个删（issue #56）：只认 `~/.cargo/build/<名字>` 这一层，只能直接删除
+        if f.category == Category.sharedBuild {
+            guard f.cleanup == .remove else { return "这一类只能直接删除" }
+            return !f.paths.isEmpty && f.paths.allSatisfy({ BuildScanner.allowsShared($0, home: home) }) ? nil : "不是共用编译目录"
+        }
+        // 除了上面两类，这块地方不管哪种清理方式、哪条规则都不放行（issue #42、#44）
+        if f.paths.contains(where: { BuildScanner.underShared($0, home: home) }) { return "共用编译目录不归这一类清" }
         if f.paths.isEmpty { return "没有路径" }
         // 带 . 或 .. 的路径不规范化，直接拒绝：经过符号链接时字面规范化和文件系统的理解会不一样
         if f.paths.contains(where: { $0.split(separator: "/").contains { $0 == ".." || $0 == "." } }) {

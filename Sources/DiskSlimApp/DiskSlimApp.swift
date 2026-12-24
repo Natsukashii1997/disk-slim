@@ -39,16 +39,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
 
-    /// 第 9 批：驿窗挂件被点时发来 diskslim://panel/toggle?x=…（挂件的位置，主屏左上原点）。
+    /// 第 9 批：驿窗挂件被点时发来 diskslim://panel/toggle?x=…（挂件的位置，主屏左上原点）；数码世界的轮盘还会发「直接清」。
     /// 应用没开着时 LaunchServices 先启动它再转交，悬浮球还没启动就先记下
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let primary = NSScreen.screens.first?.frame.height else { return }
         for url in urls {
-            guard let anchor = PanelLink.anchor(from: url) else { continue }
+            guard let anchor = PanelLink.anchor(from: url), let action = PanelLink.action(of: url) else { continue }
+            let clean = action == .clean
+            if clean, !Self.sentByDigitalWorld() { continue }
             MainActor.assumeIsolated {
-                FloatingBall.shared.toggle(from: PanelLink.appKitRect(anchor, primaryHeight: primary))
+                FloatingBall.shared.linked(from: PanelLink.appKitRect(anchor, primaryHeight: primary), clean: clean)
             }
         }
+    }
+
+    /// 正在处理的这条链接是不是数码世界发来的：看系统记在事件里的发送方进程，认不出就当不是
+    private static func sentByDigitalWorld() -> Bool {
+        guard let pid = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value,
+              pid > 0, let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
+        return PanelLink.cleaners.contains(id)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

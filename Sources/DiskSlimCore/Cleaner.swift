@@ -177,7 +177,8 @@ public struct Cleaner {
             do { try log.put(batch); saveError = nil; savedItems = batch.items.count } catch { saveError = error }
         }
         persist()
-        for f in findings {
+        // 共用编译目录整个删之前，先清里面单列的旧增量缓存：反过来的话它的位置已经没了，会当成出错
+        for f in findings.filter({ $0.kind == .incrementalCache }) + findings.filter({ $0.kind != .incrementalCache }) {
             // 删了找不回的：动手前先记下要删哪些，中途崩了也看得出删过什么
             if f.irreplaceable {
                 batch.items.append(ItemResult(title: f.title, paths: f.paths, cleanup: f.cleanup, outcome: .failed,
@@ -300,7 +301,7 @@ public struct Cleaner {
             if busy { return result(.skipped, "有程序正在使用，这次先不删") }
             var bytes: Int64 = 0, inUse = 0, changed = 0
             // 这几类里打开着普通文件也算在用，上面那次只看得到工作目录和可执行文件
-            let checkEach = f.irreplaceable || safety.mustBeIdle(f)
+            let checkEach = f.irreplaceable || safety.mustBeIdle(f) || f.category == Category.sharedBuild
             let stage = openStaging(staging, create: true)
             defer { if let stage { close(stage) } }
             for (u, pin) in items {

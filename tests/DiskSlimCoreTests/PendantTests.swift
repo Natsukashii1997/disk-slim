@@ -29,6 +29,12 @@ import Testing
         #expect(text.contains("\"level\":\"low\""))
         #expect(text.contains("\"version\":1"))
         #expect(text.contains("\"panelOpen\":false"))
+        // 没扫过时没有「能清多少」；有了写进去读得回来（数码世界的轮盘用）
+        #expect(!text.contains("pickedBytes") && text.contains("\"cleanLink\":true"))
+        var picked = s
+        picked.pickedBytes = 13 * gb
+        try picked.write(to: url)
+        #expect(StatusFile.read(from: url)?.pickedBytes == 13 * gb)
         // 面板开着
         var open = s
         open.panelOpen = true
@@ -48,6 +54,12 @@ import Testing
     @Test func 链接解析出挂件位置() {
         let r = PanelLink.anchor(from: URL(string: "diskslim://panel/toggle?x=1867.5&y=-20&w=49&h=49")!)
         #expect(r == CGRect(x: 1867.5, y: -20, width: 49, height: 49))
+        // 轮盘的「立即清理」：同一种位置，另一个动作
+        let clean = URL(string: "diskslim://clean/picked?x=10&y=20&w=30&h=40")!
+        #expect(PanelLink.anchor(from: clean) == CGRect(x: 10, y: 20, width: 30, height: 40))
+        #expect(PanelLink.action(of: clean) == .clean)
+        #expect(PanelLink.action(of: URL(string: "diskslim://panel/toggle?x=1&y=2&w=3&h=4")!) == .toggle)
+        #expect(PanelLink.cleaners == ["cn.personal-ai-workbench.app", "cn.personal-ai-workbench.app.trial"])
         // 大小写不敏感的协议和主机
         #expect(PanelLink.anchor(from: URL(string: "DiskSlim://PANEL/toggle?x=1&y=2&w=3&h=4")!) != nil)
     }
@@ -60,7 +72,10 @@ import Testing
                   "diskslim://panel/toggle?x=inf&y=2&w=3&h=4",
                   "diskslim://panel/toggle?x=1e9&y=2&w=3&h=4",    // 远在天边
                   "diskslim://panel/open?x=1&y=2&w=3&h=4",        // 别的路径
-                  "diskslim://clean/toggle?x=1&y=2&w=3&h=4",      // 别的主机
+                  "diskslim://clean/toggle?x=1&y=2&w=3&h=4",      // 动作和主机对不上
+                  "diskslim://panel/picked?x=1&y=2&w=3&h=4",
+                  "diskslim://clean/all?x=1&y=2&w=3&h=4",
+                  "diskslim://clean/picked",
                   "http://panel/toggle?x=1&y=2&w=3&h=4"] {        // 别的协议
             #expect(PanelLink.anchor(from: URL(string: s)!) == nil, "\(s)")
         }

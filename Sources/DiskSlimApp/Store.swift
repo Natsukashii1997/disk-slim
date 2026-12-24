@@ -76,7 +76,7 @@ struct MemoryPanel {
 
 @MainActor
 final class Store: ObservableObject {
-    @Published var report: ScanReport?
+    @Published var report: ScanReport? { didSet { writeStatus() } }
     /// 每次读到可用空间都重写一份状态文件，给驿窗侧栏的挂件号码牌用（第 9 批）
     @Published var disk: DiskStatus? { didSet { writeStatus() } }
     @Published var scanning = false
@@ -175,7 +175,8 @@ final class Store: ObservableObject {
 
     private func writeStatus() {
         guard !readOnly, let disk else { return }
-        try? StatusFile(disk: disk, now: Date(), panelOpen: panelOpen).write(to: StatusFile.url(home: home))
+        let picked = report.map { total(pickedNow($0)) }
+        try? StatusFile(disk: disk, now: Date(), panelOpen: panelOpen, pickedBytes: picked).write(to: StatusFile.url(home: home))
     }
 
     /// 打开面板时调用：没扫过或超过 10 分钟就重扫
@@ -199,7 +200,7 @@ final class Store: ObservableObject {
                 self.apply(r)
                 self.recordUsage(r)
                 self.checkAlerts()
-                self.autoCleanIfDue()
+                if self.cleanAfterScan { self.cleanPicked() } else { self.autoCleanIfDue() }
                 self.takeInventoryIfStale()
             }
         }
@@ -487,6 +488,28 @@ final class Store: ObservableObject {
 
     // MARK: 清理
 
+    /// 轮盘点了「立即清理」，还在等扫描
+    private var cleanAfterScan = false
+    /// 「替你挑好的」现在有哪些
+    private func pickedNow(_ r: ScanReport) -> [Finding] { r.findings.filter { bucket($0) == .picked } }
+
+    /// 数码世界的轮盘点「立即清理」：直接清「替你挑好的」，不出确认页（2026-12-24 常浩定）。每一项动手前照样按规则复核。
+    /// 扫描结果超过 5 分钟就先重扫，清的是现在的清单
+    func cleanPicked() {
+        ui.page = .home
+        ui.tab = .disk
+        ui.confirming = nil
+        if working { return }
+        guard !scanning, let r = report, Date().timeIntervalSince(r.scannedAt) < 300 else {
+            cleanAfterScan = true
+            ui.toast = Toast(text: "正在看哪些能清，看完马上清。", canUndo: false)
+            return scan()
+        }
+        cleanAfterScan = false
+        let picks = pickedNow(r)
+        if picks.isEmpty { ui.toast = Toast(text: "现在没有能直接清的。", canUndo: false) } else { clean(picks) }
+    }
+
     func askToClean(_ list: [Finding]) { if !list.isEmpty && !busy { ui.confirming = list } }
 
     func clean(_ list: [Finding]) {
@@ -497,7 +520,7 @@ final class Store: ObservableObject {
         }
         working = true
         ui.toast = nil
-        // 只有确认页的按钮走到这里：删了找不回的这时才放行
+        // 只有确认页的按钮和轮盘的「立即清理」走到这里：删了找不回的这时才放行
         let cleaner = Scan(home: home).cleaner(userConfirmed: true)
         Task.detached {
             let batch = cleaner.clean(list)
