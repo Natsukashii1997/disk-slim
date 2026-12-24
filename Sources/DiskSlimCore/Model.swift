@@ -180,4 +180,21 @@ public struct ScanReport: Codable {
     public var suggestedBytes: Int64 {
         total(findings.filter(\.suggested))
     }
+
+    /// 扫完默认勾上的：建议清的，去掉这次开着应用期间用户取消过的
+    public func preselected(unpicked: [Finding]) -> Set<String> {
+        Set(findings.filter { $0.suggested && !$0.matches(any: unpicked) }.map(\.id))
+    }
+
+    /// 数码世界的轮盘「立即清理」清哪些：「替你挑好的」，去掉用户取消过勾选的，也去掉删了找不回的（旧安装包）——那些仍要在确认页点（2026-12-10 常浩定）
+    public func oneClick(now: Date, unpicked: [Finding], kept: (Finding) -> Bool) -> [Finding] {
+        findings.filter { $0.bucket(now: now, kept: kept($0)) == .picked && !$0.irreplaceable && !$0.matches(any: unpicked) }
+    }
+}
+
+extension Finding {
+    /// 和里面某一项是同一项：同一类、有同一个位置。重扫之后一项里的位置可能多几个少几个，`id` 会变
+    public func matches(any list: [Finding]) -> Bool {
+        list.contains { $0.category == category && !Set($0.paths).isDisjoint(with: paths) }
+    }
 }

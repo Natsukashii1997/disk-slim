@@ -26,7 +26,7 @@ public struct StatusFile: Codable, Equatable, Sendable {
     public var updatedAt: Date
     /// 面板开着没有：驿窗挂件的冰蓝光圈跟着它亮灭（按 Esc、点别处收起时驿窗自己不知道）
     public var panelOpen: Bool
-    /// 最近一次扫描里「替你挑好的」合计多大，数码世界的轮盘拿它写「能清多少」；没扫过、正在重扫时没有这一项
+    /// 按最近一次扫描，数码世界轮盘的「立即清理」能清多大（清哪些见 `ScanReport.oneClick`）；没扫过、刚清完还没扫完时没有这一项
     public var pickedBytes: Int64?
     /// 这一版认得「直接清」的链接；旧版没有这一项，数码世界据此只给「打开面板」
     public var cleanLink: Bool? = true
@@ -67,7 +67,7 @@ public struct StatusFile: Codable, Equatable, Sendable {
 
 /// 别的应用发来的链接，带着面板该开在哪：单位是点，原点在主屏左上角、y 朝下。
 /// - `diskslim://panel/toggle?x=…&y=…&w=…&h=…`：开、收面板（驿窗挂件、数码世界）；
-/// - `diskslim://clean/picked?x=…&y=…&w=…&h=…`：打开面板，直接清「替你挑好的」，不出确认页（数码世界的轮盘，2026-12-24 常浩定）。
+/// - `diskslim://clean/picked?x=…&y=…&w=…&h=…`：打开面板，直接清 `ScanReport.oneClick` 那些，不出确认页（数码世界的轮盘，2026-12-24 常浩定）。
 public enum PanelLink {
     public static let scheme = "diskslim"
     /// 直接清只认数码世界桌面应用发来的（`.trial` 是它的试装版）：网页、别的应用也能发链接，不能让它们替用户点

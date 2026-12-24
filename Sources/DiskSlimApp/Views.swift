@@ -982,7 +982,7 @@ struct ConfirmView: View {
             }
             HStack(spacing: 8) {
                 Button("取消") { store.ui.confirming = nil }.buttonStyle(QuietButton())
-                Button(store.busy ? "正在扫描…" : "确认清理") { store.clean(list) }
+                Button(store.busy ? "正在扫描…" : "确认清理") { store.clean(list, confirmed: true) }
                     .buttonStyle(PrimaryButton(enabled: !store.busy)).disabled(store.busy)
             }
         }

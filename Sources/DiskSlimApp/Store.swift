@@ -175,7 +175,7 @@ final class Store: ObservableObject {
 
     private func writeStatus() {
         guard !readOnly, let disk else { return }
-        let picked = report.map { total(pickedNow($0)) }
+        let picked = report.map { total(oneClick($0)) }
         try? StatusFile(disk: disk, now: Date(), panelOpen: panelOpen, pickedBytes: picked).write(to: StatusFile.url(home: home))
     }
 
@@ -200,7 +200,7 @@ final class Store: ObservableObject {
                 self.apply(r)
                 self.recordUsage(r)
                 self.checkAlerts()
-                if self.cleanAfterScan { self.cleanPicked() } else { self.autoCleanIfDue() }
+                if self.cleanAfterScan { self.cleanPicked(justScanned: true) } else { self.autoCleanIfDue() }
                 self.takeInventoryIfStale()
             }
         }
@@ -430,7 +430,7 @@ final class Store: ObservableObject {
             ui.confirming = nil
             ui.toast = Toast(text: "扫描结果更新了，请重新选择后再确认清理。", canUndo: false)
         }
-        ui.selected = Set(r.findings.filter(\.suggested).map(\.id))
+        ui.selected = r.preselected(unpicked: unpicked)
         scanning = false
     }
 
@@ -483,36 +483,45 @@ final class Store: ObservableObject {
 
     func toggle(_ f: Finding) {
         guard f.selectable else { return }
-        if ui.selected.contains(f.id) { ui.selected.remove(f.id) } else { ui.selected.insert(f.id) }
+        if ui.selected.contains(f.id) {
+            ui.selected.remove(f.id)
+            unpicked.append(f)
+        } else {
+            ui.selected.insert(f.id)
+            unpicked.removeAll { $0.matches(any: [f]) }
+        }
+        writeStatus() // 轮盘上写的「能清多少」跟着变
     }
 
     // MARK: 清理
 
     /// 轮盘点了「立即清理」，还在等扫描
     private var cleanAfterScan = false
-    /// 「替你挑好的」现在有哪些
-    private func pickedNow(_ r: ScanReport) -> [Finding] { r.findings.filter { bucket($0) == .picked } }
+    /// 用户在面板上取消过勾选的：重扫之后、轮盘来清的时候都照样不算，重新勾上才算；退出应用就忘掉（要一直留着的，用每项的「留着」）
+    private var unpicked: [Finding] = []
+    private func oneClick(_ r: ScanReport) -> [Finding] { r.oneClick(now: Date(), unpicked: unpicked) { decisions.isKept($0) } }
 
-    /// 数码世界的轮盘点「立即清理」：直接清「替你挑好的」，不出确认页（2026-12-24 常浩定）。每一项动手前照样按规则复核。
-    /// 扫描结果超过 5 分钟就先重扫，清的是现在的清单
-    func cleanPicked() {
+    /// 数码世界的轮盘点「立即清理」：直接清，不出确认页（2026-12-24 常浩定）；清哪些见 `ScanReport.oneClick`。每一项动手前照样按规则复核。
+    /// 扫描结果超过 5 分钟就先重扫，清的是现在的清单；刚为这次点击扫完的不再看时间，免得扫得慢时一直重扫
+    func cleanPicked(justScanned: Bool = false) {
         ui.page = .home
         ui.tab = .disk
         ui.confirming = nil
         if working { return }
-        guard !scanning, let r = report, Date().timeIntervalSince(r.scannedAt) < 300 else {
+        guard !scanning, let r = report, justScanned || Date().timeIntervalSince(r.scannedAt) < 300 else {
             cleanAfterScan = true
             ui.toast = Toast(text: "正在看哪些能清，看完马上清。", canUndo: false)
             return scan()
         }
         cleanAfterScan = false
-        let picks = pickedNow(r)
-        if picks.isEmpty { ui.toast = Toast(text: "现在没有能直接清的。", canUndo: false) } else { clean(picks) }
+        let picks = oneClick(r)
+        if picks.isEmpty { ui.toast = Toast(text: "现在没有能直接清的。", canUndo: false) } else { clean(picks, confirmed: false) }
     }
 
     func askToClean(_ list: [Finding]) { if !list.isEmpty && !busy { ui.confirming = list } }
 
-    func clean(_ list: [Finding]) {
+    /// `confirmed`：用户刚在确认页点了。轮盘来的不算，删了找不回的过不了清理器那一道
+    func clean(_ list: [Finding], confirmed: Bool) {
         ui.confirming = nil
         guard !busy else {
             ui.toast = Toast(text: "正在扫描或清理，没有执行。等它结束再点一次。", canUndo: false)
@@ -520,8 +529,7 @@ final class Store: ObservableObject {
         }
         working = true
         ui.toast = nil
-        // 只有确认页的按钮和轮盘的「立即清理」走到这里：删了找不回的这时才放行
-        let cleaner = Scan(home: home).cleaner(userConfirmed: true)
+        let cleaner = Scan(home: home).cleaner(userConfirmed: confirmed)
         Task.detached {
             let batch = cleaner.clean(list)
             await MainActor.run {

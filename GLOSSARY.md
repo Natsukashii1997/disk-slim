@@ -76,7 +76,7 @@
 
 | 界面上 | 代码里 | 意思 |
 |---|---|---|
-| 挂件 | `Pendant.swift`：`StatusFile`、`PanelLink`、`PanelToggle` | 驿窗侧栏的扫帚浮游兽，现在唯一默认开着的入口。点它时驿窗发 `diskslim://panel/toggle` |
+| 挂件 | `Pendant.swift`：`StatusFile`、`PanelLink`、`PanelToggle` | 驿窗侧栏的扫帚浮游兽，现在唯一默认开着的入口。点它时驿窗发 `diskslim://panel/toggle`；数码世界轮盘的「立即清理」发 `diskslim://clean/picked` |
 | 悬浮球 | `FloatingBall`、`BallView` | 桌面上贴边的球，默认关 |
 | 面板 | `FloatingPanel`、`PanelView`、`PanelController` | 挂件和悬浮球点开的是同一个面板。易混：开在谁旁边、开关时回首页由 `FloatingBall` 决定；建窗口、摆位置、点外面收起在 `PanelController`（第三批拆出） |
 | 磁盘 / 内存 | `PanelTab` | 面板顶上的切换 |
