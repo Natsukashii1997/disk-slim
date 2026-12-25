@@ -50,7 +50,9 @@ import Testing
     @Test func 应用按这份清单清_也按它报大小_轮盘来的不算确认过() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let store = try String(contentsOf: root.appendingPathComponent("Sources/DiskSlimApp/Store.swift"), encoding: .utf8)
-        #expect(store.contains("let picked = report.map { total(oneClick($0)) }"))
+        #expect(store.contains("let picked = report.flatMap { PickedNumber.isTrusted(scannedAt: $0.scannedAt, now: now) ? total(oneClick($0)) : nil }"))
+        // 报的数会自己更新：每 5 分钟那一轮问一次要不要重扫（issue #58）
+        #expect(store.contains("|| PickedNumber.shouldRescan(scannedAt: report?.scannedAt, now: now, panelOpen: panelOpen, busy: busy) {\n                scan()"))
         #expect(store.contains("let picks = oneClick(r)"))
         #expect(store.contains("clean(picks, confirmed: false)"))
         #expect(store.contains("cleaner(userConfirmed: confirmed)"))
