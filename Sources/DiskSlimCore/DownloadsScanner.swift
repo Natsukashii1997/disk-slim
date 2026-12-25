@@ -57,7 +57,7 @@ public struct DownloadsScanner {
 
         // 只认普通文件：文件夹标了灰色不算，里面的东西没人核对过
         if isFile, tags.contains(rules.clearTag) {
-            return finding(Category.outdated, "标了灰色：有更新的版本，或和另一份一模一样", suggested: true)
+            return finding(Category.outdated, "标了灰色标签，表示可以清", suggested: true)
         }
 
         if installerExts.contains(url.pathExtension.lowercased()), days(since: added) > rules.installerDays {
@@ -90,10 +90,13 @@ public struct DownloadsScanner {
         return nil
     }
 
-    /// 「下载」第一层在这之后增减过东西没有。文件整理会把归好类的挪走，靠它决定要不要重扫；读不到当没变
+    /// 「下载」第一层在这之后变过没有：增减过东西，或者哪个文件改过标签。文件整理会挪走归好类的、给旧的标灰，靠它决定要不要重扫；读不到当没变
     public static func changed(_ root: URL, since: Date) -> Bool {
         guard let at = (try? FileManager.default.attributesOfItem(atPath: root.path))?[.modificationDate] as? Date else { return false }
-        return at > since
+        if at > since { return true }
+        // 打标签不改文件夹的修改时间，只改那个文件自己的属性时间
+        let items = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.attributeModificationDateKey], options: .skipsHiddenFiles)) ?? []
+        return items.contains { ((try? $0.resourceValues(forKeys: [.attributeModificationDateKey]))?.attributeModificationDate).map { $0 > since } ?? false }
     }
 
     private func archiveStem(_ name: String) -> String? {

@@ -129,13 +129,34 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
-    @Test func 下载里增减过东西才算变过() throws {
+    @Test func 下载里增减过东西_或者只打了标签_都算变过() throws {
         t.file("home/Downloads/a.txt")
-        let dir = home.appendingPathComponent("Downloads"), at = Date(timeIntervalSince1970: 1_798_000_000)
-        try FileManager.default.setAttributes([.modificationDate: at], ofItemAtPath: dir.path)
-        #expect(!DownloadsScanner.changed(dir, since: at))
-        #expect(DownloadsScanner.changed(dir, since: at.addingTimeInterval(-1)))
-        #expect(!DownloadsScanner.changed(home.appendingPathComponent("没有"), since: at))
+        let dir = home.appendingPathComponent("Downloads"), past = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: dir.path)
+        #expect(DownloadsScanner.changed(dir, since: past.addingTimeInterval(-1)))
+        Thread.sleep(forTimeInterval: 0.02)
+        let scanned = Date()
+        #expect(!DownloadsScanner.changed(dir, since: scanned))
+        Thread.sleep(forTimeInterval: 0.02)
+        try (dir.appendingPathComponent("a.txt") as NSURL).setResourceValue(["灰色"], forKey: .tagNamesKey)
+        #expect(DownloadsScanner.changed(dir, since: scanned), "打标签不改文件夹的修改时间，也要认得出")
+        #expect(!DownloadsScanner.changed(home.appendingPathComponent("没有"), since: past))
+    }
+
+    /// PR #65 审查 P1-01：加上或去掉灰色会让同一个文件换一类，取消过勾选的不能因此又被勾上
+    @Test(arguments: ["老.dmg", "资料.zip"]) func 取消过勾选的_换了类也不清(_ name: String) throws {
+        t.file("home/Downloads/\(name)"); t.dir("home/Downloads/资料")
+        func report(_ tags: [String]) -> ScanReport {
+            ScanReport(scannedAt: now, seconds: 0, disk: nil, findings: scan(FakeMetadata(added: [name: daysAgo(20), "资料": daysAgo(1)], tagged: [name: tags])).filter { $0.title == name })
+        }
+        let gray = report(["灰色"]), plain = report([])
+        let a = try #require(gray.findings.first), b = try #require(plain.findings.first)
+        #expect(a.suggested && b.suggested && a.category != b.category, "两边都默认勾上、又不是同一类，这条测试才有意义")
+        for (before, after) in [(a, plain), (b, gray)] {
+            #expect(after.preselected(unpicked: [before]).isEmpty)
+            #expect(after.oneClick(now: now, unpicked: [before], kept: { _ in false }).isEmpty)
+            #expect(!after.preselected(unpicked: []).isEmpty)
+        }
     }
 }
 

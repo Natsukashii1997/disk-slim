@@ -30,6 +30,7 @@
 | 保留（卡片上的按钮） | `Decisions.kept` | 用户说留着：不再问、不再默认勾选，涨了超过 1 GB 重新问。存在 `decisions.json` |
 | 下周再问 | `Decisions.snoozed` | 到下一次周报前不催 |
 | 「保留」标签（访达里打的） | `DownloadsRules.keepTag` | 下载文件夹里打了这个标签的文件不扫 |
+| 灰色标签（访达里打的） | `DownloadsRules.clearTag` | 下载文件夹第一层里打了它的普通文件表示可以清，归「旧版或重复」，默认勾选；多半由数码世界的文件整理打，用户自己打的也算 |
 
 易混：`picked` 在别处还有三个意思，`Store.picked(_ page)` 是「这一页里现在勾着的」，`Alerts.autoCleanPicks` 是「自动清理会清的」，`MemoryPlan.picked` 是内存页的「替你挑好的」。`Page.keep` 这一页除了先不动的，还列着看不见的里要问的项。
 
@@ -59,7 +60,7 @@
 | 哪一道 | 代码里 | 查什么 |
 |---|---|---|
 | 安全门 | `SafetyGuard.refusal` | 路径和命令在不在白名单里、有没有符号链接。不信任传进来的 `Finding` |
-| 执行前复核 | `Scan.recheck` | 扫描后会变的：下载项新标了「保留」；构建产物还是不是 Rust 构建目录、在不在用 |
+| 执行前复核 | `Scan.recheck` | 扫描后会变的：下载项新标了「保留」，或标的灰色去掉了；构建产物还是不是 Rust 构建目录、在不在用 |
 | 工具在不在跑 | `Place.busyWhen`、`SafetyGuard.busyMarkers` | Homebrew 正在下载、npm 等正在装依赖时不清 |
 | 目录在不在用 | `Cleaner` 直接删除那一支 | 有进程从里面运行（`ps`、`lsof`），或 cargo 正在编译（拿不到锁） |
 
