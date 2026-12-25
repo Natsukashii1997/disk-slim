@@ -696,8 +696,10 @@ struct ConfettiView: View {
         }
     }
 
-    static let colors: [Color] = [0x9B5CF6, 0x5B6CF9, 0x2F8FE6, 0x22B3A6, 0xFFB21E].map {
-        Color(red: Double(($0 >> 16) & 0xff) / 255, green: Double(($0 >> 8) & 0xff) / 255, blue: Double($0 & 0xff) / 255)
+    static let colors: [Color] = [0x9B5CF6, 0x5B6CF9, 0x2F8FE6, 0x22B3A6, 0xFFB21E].map { (hex: Int) -> Color in
+        // 分开写：云端 CI 的编译器（Swift 6.3）嫌写成一行太复杂，编译不过
+        let r = Double((hex >> 16) & 0xff), g = Double((hex >> 8) & 0xff), b = Double(hex & 0xff)
+        return Color(red: r / 255, green: g / 255, blue: b / 255)
     }
     static let count = 90
 
