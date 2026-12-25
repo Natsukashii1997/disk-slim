@@ -3,7 +3,7 @@ import Foundation
 /// worktree `target/` 以外的编译产物（issue #31）：项目主目录的 `target/`、`.build/`，worktree 里的 `.build/`，
 /// 以及 `~/Sandbox` 往下两层里的。2026-12-10 驿窗主目录的 `target/` 有 22 GB，静置十天，扫描一句没提。
 /// 另外列出多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（cargo 的 `build.build-dir`，issue #42）：所有会话都在用它，
-/// 所以要整台电脑上没有编译程序在跑、2 小时内没编译过、没有程序打开着才默认勾选（`sharedBlockers`）；不进自动清理。
+/// 所以要整台电脑上没有编译程序在跑、2 小时内没编译过、没有程序打开着才默认勾选（`sharedBlockers`）；这时也进自动清理（issue #62）。
 /// 原来只看不删，等「检查完到真删之间被调包」修好（issue #44，PR #51）才放开（issue #56）。
 /// 里面 rustc 的旧增量编译缓存（issue #49，规则在 `IncrementalCaches`）单列一项，共用那一项扣掉这部分；它可以自动清理。
 ///

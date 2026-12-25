@@ -203,8 +203,14 @@ public enum Alerts {
         active && !busy && !confirming && !undoOffered && hasReport && shouldAutoClean(now: now, free: free, state: state)
     }
 
-    /// 自动清理只动「看不见的」里安全、默认勾选的项（缓存、可再生的构建产物）；下载文件夹里的用户文件一律不动
-    public static func autoCleanPicks(_ findings: [Finding]) -> [Finding] {
-        findings.filter { $0.area == .hidden && $0.risk == .safe && $0.suggested && $0.cleanup.runnable && !$0.irreplaceable }
+    /// 自动清理只动「看不见的」里安全、默认勾选的项（缓存、可再生的构建产物）；下载文件夹里的用户文件一律不动。
+    /// 「需确认」的只有共用编译中间产物例外（issue #62）：它白天一直有人编译，空得出来的时候没人点一键清理。
+    /// 没在用才会默认勾选，动手前还要再判一遍；用户这次取消过勾选的（`unpicked`）不清，
+    /// 说过「留着」的也不清：涨过 1 GB「留着」作废是为了在面板上再问一次，自动清理不问，所以不看涨幅
+    public static func autoCleanPicks(_ findings: [Finding], unpicked: [Finding] = [], decisions: Decisions = Decisions()) -> [Finding] {
+        findings.filter {
+            $0.area == .hidden && $0.suggested && $0.cleanup.runnable && !$0.irreplaceable
+                && ($0.risk == .safe || ($0.risk == .confirm && $0.category == Category.sharedBuild && !$0.matches(any: unpicked) && !decisions.everKept($0)))
+        }
     }
 }

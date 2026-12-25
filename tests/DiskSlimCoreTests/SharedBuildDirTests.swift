@@ -3,7 +3,7 @@ import Testing
 @testable import DiskSlimCore
 
 /// 多个工作目录共用的编译中间产物 `~/.cargo/build/<名字>`（issue #42）：没人在编译、没人打开着、2 小时没动过才能整个删（issue #56），
-/// 不进自动清理。原来只展示不删，#44 修好后放开。
+/// 这时也进自动清理（issue #62）。原来只展示不删，#44 修好后放开。
 @Suite struct SharedBuildDirTests {
     let t = TempDir()
     var home: URL { t.url }
@@ -43,7 +43,7 @@ import Testing
                 risk: .safe, suggested: true, cleanup: .remove)
     }
 
-    @Test func 没在用_默认勾选_不进自动清理() throws {
+    @Test func 没在用_默认勾选_进自动清理() throws {
         make()
         let found = scan()
         let f = try #require(found.first)
@@ -57,17 +57,44 @@ import Testing
         #expect(f.bucket(now: now) == .picked)
         #expect(f.bucket(now: now, kept: true) == .keep)
         #expect(!f.irreplaceable)
-        #expect(Alerts.autoCleanPicks(found).isEmpty)
+        #expect(Alerts.autoCleanPicks(found).map(\.id) == found.map(\.id))
     }
 
-    @Test func 闲置多久都不进自动清理_有别的编译产物时也照列() {
+    @Test func 选过留着_取消过勾选_不进自动清理() throws {
+        make()
+        let f = try #require(scan().first)
+        #expect(Alerts.autoCleanPicks([f], unpicked: [f]).isEmpty)
+        let d = Decisions(kept: [f.pathKey: Kept(at: now, bytes: f.bytes)])
+        #expect(Alerts.autoCleanPicks(applyDecisions([f], d)).isEmpty)
+        // 涨过 1 GB「留着」作废，面板上重新勾上再问；自动清理不问，照样不清
+        let grown = Finding(area: f.area, category: f.category, title: f.title, detail: f.detail, paths: f.paths,
+                            bytes: f.bytes + Decisions.regrowBytes + 1, risk: f.risk, suggested: true, cleanup: f.cleanup)
+        let shown = applyDecisions([grown], d)
+        #expect(!d.isKept(grown) && shown.allSatisfy(\.suggested))
+        #expect(Alerts.autoCleanPicks(shown).count == 1, "不传决定就挡不住，所以应用里必须传")
+        #expect(Alerts.autoCleanPicks(shown, decisions: d).isEmpty)
+    }
+
+    @Test func 需确认的只放行共用编译中间产物_别的分组仍不进自动清理() {
+        func item(_ category: String, _ area: Area = .hidden, cleanup: Cleanup = .remove, risk: Risk = .confirm) -> Finding {
+            Finding(area: area, category: category, title: "x", detail: "", paths: [shared.path], bytes: 1, risk: risk, suggested: true, cleanup: cleanup)
+        }
+        #expect(Alerts.autoCleanPicks([item(Category.sharedBuild)]).count == 1)
+        let others = [Category.recentProjectBuild, Category.activeBuild, Category.backup, Category.vm, Category.testBrowser,
+                      Category.oldCopies, Category.archive, Category.codexSubtasks, Category.packageCache]
+        #expect(Alerts.autoCleanPicks(others.map { item($0) }).isEmpty)
+        #expect(Alerts.autoCleanPicks([item(Category.sharedBuild, .downloads), item(Category.sharedBuild, cleanup: .none),
+                                       item(Category.sharedBuild, risk: .readOnly)]).isEmpty)
+    }
+
+    @Test func 有别的编译产物时也照列_也进自动清理() {
         make(at: daysAgo(100))
         t.file("work/p/Cargo.toml")
         t.file("work/p/target/debug/app", bytes: 100, modified: daysAgo(10))
         writeTag("work/p/target/CACHEDIR.TAG")
         let found = scan().filter { $0.paths == [shared.path] }
         #expect(found.count == 1 && found.allSatisfy { $0.suggested && $0.cleanup == .remove })
-        #expect(Alerts.autoCleanPicks(found).isEmpty)
+        #expect(Alerts.autoCleanPicks(found).map(\.id) == found.map(\.id))
     }
 
     /// 在用、查不到、刚编译过：只列不勾，也清不了
@@ -75,6 +102,7 @@ import Testing
         let f = scan(run).first
         #expect(f?.suggested == false && f?.cleanup == Cleanup.none && f?.detail.contains(why) == true, "\(why)：\(f?.detail ?? "没列")")
         #expect(BuildScanner.sharedBlockers(shared, runner: run, now: now) == [why])
+        #expect(Alerts.autoCleanPicks(f.map { [$0] } ?? []).isEmpty, "在用的不进自动清理：\(why)")
     }
 
     @Test func 有编译程序在跑_不勾() {
