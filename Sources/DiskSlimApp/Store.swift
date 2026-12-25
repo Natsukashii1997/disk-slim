@@ -363,7 +363,7 @@ final class Store: ObservableObject {
         if !readOnly { try? alertStore.save(state) }
     }
 
-    /// 自动清理（默认关）：可用低于 60 GB、离上次至少 2 小时时，只清「看不见的」里安全、默认勾选的项；下载文件夹不动
+    /// 自动清理（默认关）：可用低于 60 GB、离上次至少 2 小时时，只清「看不见的」里安全、默认勾选的项，加上没在用的共用编译中间产物；下载文件夹不动
     func autoCleanIfDue() {
         // 用户正在确认清理、或者刚清完还能撤销时不插队，下一轮再说（这时不记今天已跑）
         guard Alerts.mayAutoCleanNow(active: alertsActive, busy: busy, confirming: ui.confirming != nil || panelOpen, // 面板开着时用户可能正在看清单
@@ -373,7 +373,7 @@ final class Store: ObservableObject {
         var state = alertState
         state.autoCleanAt = Date()
         saveAlerts(state)
-        let picks = Alerts.autoCleanPicks(r.findings)
+        let picks = Alerts.autoCleanPicks(r.findings, unpicked: unpicked)
         guard !picks.isEmpty else {
             // 没有要清的项也收一下上次断在暂存目录里的
             let cleaner = cleaner

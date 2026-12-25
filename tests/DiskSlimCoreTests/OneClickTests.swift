@@ -57,6 +57,7 @@ import Testing
         #expect(store.contains("clean(picks, confirmed: false)"))
         #expect(store.contains("cleaner(userConfirmed: confirmed)"))
         #expect(store.contains("ui.selected = r.preselected(unpicked: unpicked)"))
+        #expect(store.contains("let picks = Alerts.autoCleanPicks(r.findings, unpicked: unpicked)"))
         let views = try String(contentsOf: root.appendingPathComponent("Sources/DiskSlimApp/Views.swift"), encoding: .utf8)
         #expect(views.components(separatedBy: "confirmed: true").count == 2)
     }
