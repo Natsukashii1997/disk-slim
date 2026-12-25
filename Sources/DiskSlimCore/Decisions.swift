@@ -56,6 +56,9 @@ public struct Decisions: Codable, Equatable {
         return f.bytes - k.bytes <= Self.regrowBytes
     }
 
+    /// 说过「留着」没有，不管之后涨了多少（`isKept` 涨过 1 GB 就作废）
+    func everKept(_ f: Finding) -> Bool { kept[f.pathKey] != nil || kept[f.id] != nil }
+
     func isSnoozed(_ f: Finding, now: Date) -> Bool { (snoozed[f.pathKey] ?? snoozed[f.id] ?? .distantPast) > now }
 }
 

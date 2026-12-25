@@ -66,6 +66,13 @@ import Testing
         #expect(Alerts.autoCleanPicks([f], unpicked: [f]).isEmpty)
         let d = Decisions(kept: [f.pathKey: Kept(at: now, bytes: f.bytes)])
         #expect(Alerts.autoCleanPicks(applyDecisions([f], d)).isEmpty)
+        // 涨过 1 GB「留着」作废，面板上重新勾上再问；自动清理不问，照样不清
+        let grown = Finding(area: f.area, category: f.category, title: f.title, detail: f.detail, paths: f.paths,
+                            bytes: f.bytes + Decisions.regrowBytes + 1, risk: f.risk, suggested: true, cleanup: f.cleanup)
+        let shown = applyDecisions([grown], d)
+        #expect(!d.isKept(grown) && shown.allSatisfy(\.suggested))
+        #expect(Alerts.autoCleanPicks(shown).count == 1, "不传决定就挡不住，所以应用里必须传")
+        #expect(Alerts.autoCleanPicks(shown, decisions: d).isEmpty)
     }
 
     @Test func 需确认的只放行共用编译中间产物_别的分组仍不进自动清理() {
