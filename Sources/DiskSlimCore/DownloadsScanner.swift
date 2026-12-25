@@ -7,6 +7,8 @@ public struct DownloadsRules {
     public var recentDays = 7.0
     public var bigBytes: Int64 = 300 * 1_048_576
     public var keepTag = "保留"
+    /// 访达自带的灰色标签：数码世界的文件整理给「可以清」的旧版和重复打的（issue #64）
+    public var clearTag = "灰色"
     public init() {}
 }
 
@@ -27,7 +29,7 @@ public struct DownloadsScanner {
         self.rules = rules
     }
 
-    /// 只看下载文件夹第一层；每个文件或文件夹最多归入一类，按 安装包 → 已解压 → 久未打开 → 最近大文件 的顺序判断。
+    /// 只看下载文件夹第一层；每个文件或文件夹最多归入一类，按 旧版或重复 → 安装包 → 已解压 → 久未打开 → 最近大文件 的顺序判断。
     public func scan() -> [Finding] {
         let items = (try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
@@ -37,7 +39,8 @@ public struct DownloadsScanner {
     private func days(since date: Date) -> Double { now.timeIntervalSince(date) / 86_400 }
 
     private func classify(_ url: URL) -> Finding? {
-        if meta.tags(url).contains(rules.keepTag) { return nil }
+        let tags = meta.tags(url)
+        if tags.contains(rules.keepTag) { return nil }
         let name = url.lastPathComponent
         let added = meta.dateAdded(url)
             ?? (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
@@ -51,6 +54,11 @@ public struct DownloadsScanner {
                     risk: .safe, suggested: suggested, cleanup: cleanup)
         }
         let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+
+        // 只认普通文件：文件夹标了灰色不算，里面的东西没人核对过
+        if isFile, tags.contains(rules.clearTag) {
+            return finding(Category.outdated, "标了灰色：有更新的版本，或和另一份一模一样", suggested: true)
+        }
 
         if installerExts.contains(url.pathExtension.lowercased()), days(since: added) > rules.installerDays {
             return finding(Category.installer, "\(BeijingTime.monthDay(added)) 下载，装完就用不上了", suggested: true)
@@ -80,6 +88,12 @@ public struct DownloadsScanner {
             }
         }
         return nil
+    }
+
+    /// 「下载」第一层在这之后增减过东西没有。文件整理会把归好类的挪走，靠它决定要不要重扫；读不到当没变
+    public static func changed(_ root: URL, since: Date) -> Bool {
+        guard let at = (try? FileManager.default.attributesOfItem(atPath: root.path))?[.modificationDate] as? Date else { return false }
+        return at > since
     }
 
     private func archiveStem(_ name: String) -> String? {

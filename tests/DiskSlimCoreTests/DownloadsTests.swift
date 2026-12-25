@@ -68,6 +68,77 @@ import Testing
     }
 }
 
+/// 数码世界的文件整理标了灰色的（issue #64）
+@Suite struct GrayTagTests {
+    let t = TempDir()
+    var home: URL { t.url.appendingPathComponent("home") }
+    func scan(_ meta: FakeMetadata) -> [Finding] { DownloadsScanner(root: home.appendingPathComponent("Downloads"), now: now, meta: meta).scan() }
+    func finding(_ name: String) -> Finding {
+        Finding(area: .downloads, category: Category.outdated, title: name, detail: "", paths: [home.appendingPathComponent("Downloads/\(name)").path],
+                bytes: 1, risk: .safe, suggested: true, cleanup: .trash)
+    }
+
+    @Test func 标了灰色的普通文件默认勾选_只进废纸篓_进一键清理_不进自动清理() throws {
+        t.file("home/Downloads/报告-旧版.pdf"); t.file("home/Downloads/报告.pdf")
+        let found = scan(FakeMetadata(added: ["报告-旧版.pdf": daysAgo(1), "报告.pdf": daysAgo(1)], tagged: ["报告-旧版.pdf": ["紫色", "灰色"], "报告.pdf": ["绿色"]]))
+        let f = try #require(found.first)
+        #expect(found.count == 1)
+        #expect(f.title == "报告-旧版.pdf" && f.category == "旧版或重复" && f.kind == .outdated)
+        #expect(f.suggested && f.cleanup == .trash && f.risk == .safe && !f.irreplaceable)
+        #expect(pickedLabel(f) == "下载里的旧版或重复")
+        let report = ScanReport(scannedAt: now, seconds: 0, disk: nil, findings: found)
+        #expect(report.oneClick(now: now, unpicked: [], kept: { _ in false }).map(\.id) == [f.id])
+        #expect(Alerts.autoCleanPicks(found).isEmpty, "没人点就不能动用户的文件")
+    }
+
+    @Test func 灰色比别的规则先认_保留比灰色优先_文件夹和子文件夹里的不认() {
+        t.file("home/Downloads/老.dmg"); t.file("home/Downloads/留着.pdf")
+        t.dir("home/Downloads/灰文件夹"); t.file("home/Downloads/战略/里面的.pdf")
+        let gray = ["灰色"]
+        let found = scan(FakeMetadata(added: ["老.dmg": daysAgo(90), "留着.pdf": daysAgo(90), "灰文件夹": daysAgo(1), "战略": daysAgo(90)],
+                                      tagged: ["老.dmg": gray, "留着.pdf": ["灰色", "保留"], "灰文件夹": gray, "里面的.pdf": gray, "战略": ["保留"]]))
+        #expect(found.map(\.title) == ["老.dmg"])
+        #expect(found.first?.category == "旧版或重复")
+    }
+
+    @Test func 动手前去掉了灰色或改标保留的不清() {
+        t.file("home/Downloads/a.pdf")
+        func recheck(_ tags: [String]) -> String? {
+            Scan(home: home, workRoot: home.appendingPathComponent("work"), meta: FakeMetadata(tagged: ["a.pdf": tags]), runner: FakeRunner(), memory: { nil }, isolated: true).recheck(finding("a.pdf"), now: now)
+        }
+        #expect(recheck(["灰色"]) == nil)
+        #expect(recheck([]) == "扫描后去掉了灰色标签，这次不清")
+        #expect(recheck(["绿色"]) == "扫描后去掉了灰色标签，这次不清")
+        #expect(recheck(["灰色", "保留"]) == "扫描后标了「保留」，这次不清")
+    }
+
+    /// 真标签走一遍：系统接口写上去，扫描认得，清理移到废纸篓，撤销放回来
+    @Test func 真标签从扫描到清理再撤销() throws {
+        var url = t.url.appendingPathComponent("home/Downloads/重复.txt")
+        t.file("home/Downloads/重复.txt"); t.file("home/Downloads/原件.txt")
+        try (url as NSURL).setResourceValue(["灰色"], forKey: .tagNamesKey)
+        url.removeAllCachedResourceValues()
+        let found = DownloadsScanner(root: home.appendingPathComponent("Downloads"), now: now, meta: SpotlightMetadata()).scan().filter { $0.kind == .outdated }
+        #expect(found.map(\.title) == ["重复.txt"])
+        let trash = t.url.appendingPathComponent("Trash")
+        let cleaner = Cleaner(safety: SafetyGuard(home: home, workRoot: home.appendingPathComponent("work")), runner: FakeRunner(), trasher: FakeTrasher(dir: trash), log: .standard(home: home))
+        _ = cleaner.clean(found)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(FileManager.default.fileExists(atPath: t.url.appendingPathComponent("home/Downloads/原件.txt").path))
+        _ = cleaner.undoLast()
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func 下载里增减过东西才算变过() throws {
+        t.file("home/Downloads/a.txt")
+        let dir = home.appendingPathComponent("Downloads"), at = Date(timeIntervalSince1970: 1_798_000_000)
+        try FileManager.default.setAttributes([.modificationDate: at], ofItemAtPath: dir.path)
+        #expect(!DownloadsScanner.changed(dir, since: at))
+        #expect(DownloadsScanner.changed(dir, since: at.addingTimeInterval(-1)))
+        #expect(!DownloadsScanner.changed(home.appendingPathComponent("没有"), since: at))
+    }
+}
+
 /// 独立测试员的对抗用例（2026-11-05 第 2 批审查）。断言写的是「期望的安全行为」：失败的用例就是发现的 bug。
 @Suite struct DownloadsAdversarialTests {
     let t = TempDir()

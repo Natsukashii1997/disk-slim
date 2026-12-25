@@ -28,7 +28,7 @@ import Testing
     @Test func 扫描器给出的每个分组都认得出类型() {
         let kinds: [(String, Finding.Kind)] = [
             (Category.installer, .installer), (Category.extractedArchive, .extractedArchive),
-            (Category.staleDownload, .staleDownload), (Category.recentBigDownload, .recentBigDownload),
+            (Category.staleDownload, .staleDownload), (Category.recentBigDownload, .recentBigDownload), (Category.outdated, .outdated),
             (Category.landedBuild, .worktreeBuild), (Category.activeBuild, .worktreeBuild), (Category.blockedBuild, .worktreeBuild),
             (Category.packageCache, .packageCache), (Category.testBrowser, .testBrowser), (Category.backup, .backup),
             (Category.vm, .vm), (Category.records, .records), (Category.tempProfile, .tempProfile), ("别的什么", .other),

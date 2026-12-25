@@ -180,10 +180,11 @@ final class Store: ObservableObject {
         try? StatusFile(disk: disk, now: now, panelOpen: panelOpen, pickedBytes: picked).write(to: StatusFile.url(home: home))
     }
 
-    /// 打开面板时调用：没扫过或超过 10 分钟就重扫
+    /// 打开面板时调用：没扫过、超过 10 分钟，或者「下载」里增减过东西（刚用数码世界整理完）就重扫
     func scanIfStale() {
         refreshDisk()
-        if let r = report, Date().timeIntervalSince(r.scannedAt) < 600 { return }
+        if let r = report, Date().timeIntervalSince(r.scannedAt) < 600,
+           !DownloadsScanner.changed(home.appendingPathComponent("Downloads"), since: r.scannedAt) { return }
         scan()
     }
 

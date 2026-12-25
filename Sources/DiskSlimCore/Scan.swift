@@ -86,11 +86,15 @@ public struct Scan {
         return (try? InventoryLog.standard(home: home).record(inv)) != nil
     }
 
-    /// 执行前复核会随时间变化的规则：扫描后又标了「保留」的下载项、扫描后又编译过或已经不是 Rust 构建目录的构建产物。
+    /// 执行前复核会随时间变化的规则：扫描后又标了「保留」或去掉了灰色的下载项、扫描后又编译过或已经不是 Rust 构建目录的构建产物。
     public func recheck(_ f: Finding, now: Date = Date()) -> String? {
         let urls = f.paths.map { URL(fileURLWithPath: $0) }
         if f.area == .downloads, urls.contains(where: { meta.tags($0).contains(DownloadsRules().keepTag) }) {
             return "扫描后标了「保留」，这次不清"
+        }
+        // 灰色标签是用户随手就能去掉的：去掉了就是不想清
+        if f.kind == .outdated, !urls.allSatisfy({ meta.tags($0).contains(DownloadsRules().clearTag) }) {
+            return "扫描后去掉了灰色标签，这次不清"
         }
         // 有人正打开着的旧版本、归档、子任务记录不删；查不到也不删
         if f.irreplaceable, let reason = OpenFiles.inUse(urls, open: OpenFiles.list(runner)) { return reason }
