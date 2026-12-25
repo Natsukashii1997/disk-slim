@@ -42,6 +42,35 @@ import Testing
         #expect(StatusFile.read(from: url)?.panelOpen == true)
     }
 
+    @Test func 轮盘上的数满15分钟就重扫_面板开着或忙着时不扫() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        func should(_ ago: TimeInterval?, panelOpen: Bool = false, busy: Bool = false) -> Bool {
+            PickedNumber.shouldRescan(scannedAt: ago.map { now.addingTimeInterval(-$0) }, now: now, panelOpen: panelOpen, busy: busy)
+        }
+        #expect(!should(0))
+        #expect(!should(899))
+        #expect(should(900))
+        #expect(should(86_400))
+        #expect(!should(900, panelOpen: true))
+        #expect(!should(900, busy: true))
+        #expect(!should(nil), "没扫过的不归这一条管")
+        // 系统时间被往回调：扫描时间在将来，差得多就重扫
+        #expect(!should(-60))
+        #expect(should(-61))
+    }
+
+    @Test func 扫描满30分钟的数不再写进状态文件() {
+        let now = Date(timeIntervalSince1970: 1_798_000_000)
+        func trusted(_ ago: TimeInterval) -> Bool { PickedNumber.isTrusted(scannedAt: now.addingTimeInterval(-ago), now: now) }
+        #expect(trusted(0))
+        #expect(trusted(1799))
+        #expect(!trusted(1800))
+        #expect(trusted(-60))
+        #expect(!trusted(-61))
+        // 每 5 分钟看一次：正常开着时，重扫总赶在作废前面
+        #expect(PickedNumber.rescanAfter + 300 < PickedNumber.trustedFor)
+    }
+
     @Test func 坏的状态文件读出来是空() throws {
         let tmp = TempDir(), dir = tmp.url
         let url = StatusFile.url(home: dir)

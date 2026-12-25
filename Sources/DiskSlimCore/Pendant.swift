@@ -26,7 +26,7 @@ public struct StatusFile: Codable, Equatable, Sendable {
     public var updatedAt: Date
     /// 面板开着没有：驿窗挂件的冰蓝光圈跟着它亮灭（按 Esc、点别处收起时驿窗自己不知道）
     public var panelOpen: Bool
-    /// 按最近一次扫描，数码世界轮盘的「立即清理」能清多大（清哪些见 `ScanReport.oneClick`）；没扫过、刚清完还没扫完时没有这一项
+    /// 按最近一次扫描，数码世界轮盘的「立即清理」能清多大（清哪些见 `ScanReport.oneClick`）；没扫过、刚清完还没扫完、扫描结果太旧（见 `PickedNumber`）时没有这一项
     public var pickedBytes: Int64?
     /// 这一版认得「直接清」的链接；旧版没有这一项，数码世界据此只给「打开面板」
     public var cleanLink: Bool? = true
@@ -62,6 +62,28 @@ public struct StatusFile: Codable, Equatable, Sendable {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         return try? dec.decode(StatusFile.self, from: d)
+    }
+}
+
+/// 轮盘上写的「现在能清 X GB」多新才算数（issue #58）。状态文件每 5 分钟重写一次，`updatedAt` 一直是新的，读的一方看不出这个数是哪次扫描的，所以在这边管住。
+public enum PickedNumber {
+    /// 扫描结果满这么久就在后台重扫。真机扫一次约 17 秒、7 秒处理器时间（2026-12-25 量的）
+    public static let rescanAfter: TimeInterval = 15 * 60
+    /// 超过这么久的不写进状态文件：电脑刚睡醒、重扫还没扫完时，宁可不报
+    public static let trustedFor: TimeInterval = 30 * 60
+
+    /// 每 5 分钟那一轮问一次。面板开着不扫（用户可能正在看清单，重扫会重置勾选），正在扫描或清理也不扫。没扫过的归 `Alerts.needsScan` 管
+    public static func shouldRescan(scannedAt: Date?, now: Date, panelOpen: Bool, busy: Bool) -> Bool {
+        guard let scannedAt, !panelOpen, !busy else { return false }
+        return !within(rescanAfter, scannedAt, now)
+    }
+
+    public static func isTrusted(scannedAt: Date, now: Date) -> Bool { within(trustedFor, scannedAt, now) }
+
+    /// 扫描时间比现在还晚（系统时间被往回调过）当作旧的；差一分钟以内不算
+    private static func within(_ limit: TimeInterval, _ scannedAt: Date, _ now: Date) -> Bool {
+        let age = now.timeIntervalSince(scannedAt)
+        return age >= -60 && age < limit
     }
 }
 

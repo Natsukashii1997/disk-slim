@@ -175,8 +175,9 @@ final class Store: ObservableObject {
 
     private func writeStatus() {
         guard !readOnly, let disk else { return }
-        let picked = report.map { total(oneClick($0)) }
-        try? StatusFile(disk: disk, now: Date(), panelOpen: panelOpen, pickedBytes: picked).write(to: StatusFile.url(home: home))
+        let now = Date()
+        let picked = report.flatMap { PickedNumber.isTrusted(scannedAt: $0.scannedAt, now: now) ? total(oneClick($0)) : nil }
+        try? StatusFile(disk: disk, now: now, panelOpen: panelOpen, pickedBytes: picked).write(to: StatusFile.url(home: home))
     }
 
     /// 打开面板时调用：没扫过或超过 10 分钟就重扫
@@ -239,7 +240,7 @@ final class Store: ObservableObject {
     }
 
     /// 应用开着时一直转的巡检，每 5 分钟一轮（名字里的 daily 是早期「每天检查一次」留下的）：
-    /// - 每轮：读可用空间（很便宜）、记一次内存；可用空间比上次扫描时掉了 8 GB 以上就马上扫描。
+    /// - 每轮：读可用空间（很便宜）、记一次内存；可用空间比上次扫描时掉了 8 GB 以上，或者面板没开、扫描结果满 15 分钟（轮盘上写的「现在能清多少」要跟得上），就扫描。
     /// - 每 6 轮（30 分钟）：今天（北京时间）还没有记录，或者周报 / 自动清理到点了而扫描结果超过一小时，就在后台扫描一次
     ///   （扫描完成会写记录、查提醒、按需自动清理）；否则直接查提醒。
     func dailyLoop() async {
@@ -251,7 +252,8 @@ final class Store: ObservableObject {
             sampleMemory()
             let now = Date()
             if Alerts.shouldRescanForDrop(free: disk?.availableBytes, freeAtScan: report?.disk?.availableBytes,
-                                          scannedAt: report?.scannedAt, now: now) {
+                                          scannedAt: report?.scannedAt, now: now)
+                || PickedNumber.shouldRescan(scannedAt: report?.scannedAt, now: now, panelOpen: panelOpen, busy: busy) {
                 scan()
             } else if tick % 6 == 0 {
                 if needsScan(now: now) { scan() } else { checkAlerts(); autoCleanIfDue() }
