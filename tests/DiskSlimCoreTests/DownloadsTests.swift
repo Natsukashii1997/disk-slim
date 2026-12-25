@@ -140,6 +140,11 @@ import Testing
         Thread.sleep(forTimeInterval: 0.02)
         try (dir.appendingPathComponent("a.txt") as NSURL).setResourceValue(["灰色"], forKey: .tagNamesKey)
         #expect(DownloadsScanner.changed(dir, since: scanned), "打标签不改文件夹的修改时间，也要认得出")
+        Thread.sleep(forTimeInterval: 0.02)
+        let again = Date()
+        Thread.sleep(forTimeInterval: 0.02)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("a.txt"))
+        #expect(DownloadsScanner.changed(dir, since: again), "只把文件挪走，剩下的都没变，靠文件夹自己的时间认出来")
         #expect(!DownloadsScanner.changed(home.appendingPathComponent("没有"), since: past))
     }
 
