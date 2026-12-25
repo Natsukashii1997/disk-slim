@@ -193,8 +193,9 @@ public struct ScanReport: Codable {
 }
 
 extension Finding {
-    /// 和里面某一项是同一项：同一类、有同一个位置。重扫之后一项里的位置可能多几个少几个，`id` 会变
+    /// 和里面某一项是同一项：同一类、有同一个位置。重扫之后一项里的位置可能多几个少几个，`id` 会变。
+    /// 「下载」里的一项就是一个文件，只看位置：标上或去掉灰色会让它换一类，用户说过不清的照样不清（issue #64）
     public func matches(any list: [Finding]) -> Bool {
-        list.contains { $0.category == category && !Set($0.paths).isDisjoint(with: paths) }
+        list.contains { ($0.category == category || ($0.area == .downloads && area == .downloads)) && !Set($0.paths).isDisjoint(with: paths) }
     }
 }

@@ -9,6 +9,8 @@ public enum Category {
     public static let extractedArchive = "已解压的压缩包"
     public static let staleDownload = "久未打开"
     public static let recentBigDownload = "最近下载的大文件"
+    /// 数码世界的文件整理标了灰色的（issue #64）
+    public static let outdated = "旧版或重复"
     // worktree 构建产物的三种状态
     public static let landedBuild = "已合并 worktree 的构建产物"
     public static let activeBuild = "还在做的 worktree 构建产物"
@@ -41,7 +43,7 @@ public enum Category {
 extension Finding {
     /// 这一项是什么东西。由分组名算出来，不进 JSON
     public enum Kind: Equatable {
-        case installer, extractedArchive, staleDownload, recentBigDownload
+        case installer, extractedArchive, staleDownload, recentBigDownload, outdated
         /// worktree 的 `target/`，三种状态（已合并 / 还在做 / 暂时不能清）都是它
         case worktreeBuild
         /// 项目主目录和 Sandbox 里的编译产物
@@ -59,6 +61,7 @@ extension Finding {
         case Category.extractedArchive: .extractedArchive
         case Category.staleDownload: .staleDownload
         case Category.recentBigDownload: .recentBigDownload
+        case Category.outdated: .outdated
         case Category.landedBuild, Category.activeBuild, Category.blockedBuild: .worktreeBuild
         case Category.idleProjectBuild, Category.recentProjectBuild, Category.blockedProjectBuild, Category.sharedBuild: .projectBuild
         case Category.packageCache: .packageCache

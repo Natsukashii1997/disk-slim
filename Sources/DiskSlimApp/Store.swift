@@ -180,10 +180,11 @@ final class Store: ObservableObject {
         try? StatusFile(disk: disk, now: now, panelOpen: panelOpen, pickedBytes: picked).write(to: StatusFile.url(home: home))
     }
 
-    /// 打开面板时调用：没扫过或超过 10 分钟就重扫
+    /// 打开面板时调用：没扫过、超过 10 分钟，或者「下载」里变过（刚用数码世界整理完）就重扫
     func scanIfStale() {
         refreshDisk()
-        if let r = report, Date().timeIntervalSince(r.scannedAt) < 600 { return }
+        if let r = report, Date().timeIntervalSince(r.scannedAt) < 600,
+           !DownloadsScanner.changed(home.appendingPathComponent("Downloads"), since: r.scannedAt) { return }
         scan()
     }
 
@@ -504,13 +505,13 @@ final class Store: ObservableObject {
     private func oneClick(_ r: ScanReport) -> [Finding] { r.oneClick(now: Date(), unpicked: unpicked) { decisions.isKept($0) } }
 
     /// 数码世界的轮盘点「立即清理」：直接清，不出确认页（2026-12-24 常浩定）；清哪些见 `ScanReport.oneClick`。每一项动手前照样按规则复核。
-    /// 扫描结果超过 5 分钟就先重扫，清的是现在的清单；刚为这次点击扫完的不再看时间，免得扫得慢时一直重扫
+    /// 扫描结果超过 5 分钟、或者「下载」变过就先重扫，清的是现在的清单；刚为这次点击扫完的不再看时间，免得扫得慢时一直重扫
     func cleanPicked(justScanned: Bool = false) {
         ui.page = .home
         ui.tab = .disk
         ui.confirming = nil
         if working { return }
-        guard !scanning, let r = report, justScanned || Date().timeIntervalSince(r.scannedAt) < 300 else {
+        guard !scanning, let r = report, justScanned || (Date().timeIntervalSince(r.scannedAt) < 300 && !DownloadsScanner.changed(home.appendingPathComponent("Downloads"), since: r.scannedAt)) else {
             cleanAfterScan = true
             ui.toast = Toast(text: "正在看哪些能清，看完马上清。", canUndo: false)
             return scan()
