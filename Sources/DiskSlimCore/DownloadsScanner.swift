@@ -7,8 +7,9 @@ public struct DownloadsRules {
     public var recentDays = 7.0
     public var bigBytes: Int64 = 300 * 1_048_576
     public var keepTag = "保留"
-    /// 访达自带的灰色标签：数码世界的文件整理给「可以清」的旧版和重复打的（issue #64）
-    public var clearTag = "灰色"
+    /// 灰色标签：数码世界的文件整理给「可以清」的旧版和重复打的（issue #64）。2026-12-26 起叫「旧版重复可清理」，之前用访达自带的名字，两个都认（issue #66）。
+    /// 按名字认，不按颜色认：用户自己建的标签也可能是灰的
+    public var clearTags: Set<String> = ["旧版重复可清理", "灰色"]
     public init() {}
 }
 
@@ -56,7 +57,7 @@ public struct DownloadsScanner {
         let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
 
         // 只认普通文件：文件夹标了灰色不算，里面的东西没人核对过
-        if isFile, tags.contains(rules.clearTag) {
+        if isFile, !rules.clearTags.isDisjoint(with: tags) {
             return finding(Category.outdated, "标了灰色标签，表示可以清", suggested: true)
         }
 

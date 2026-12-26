@@ -112,6 +112,21 @@ import Testing
         #expect(recheck(["灰色", "保留"]) == "扫描后标了「保留」，这次不清")
     }
 
+    /// issue #66：灰色标签改名叫「旧版重复可清理」，新旧名字都认；别的标签不认
+    @Test func 改名后的灰色标签照样认_规则不变() {
+        for name in ["新名.pdf", "旧名.pdf", "两个都有.pdf", "留着.pdf", "别的.pdf"] { t.file("home/Downloads/\(name)") }
+        let tagged = ["新名.pdf": ["旧版重复可清理"], "旧名.pdf": ["灰色"], "两个都有.pdf": ["灰色", "旧版重复可清理"], "留着.pdf": ["旧版重复可清理", "保留"], "别的.pdf": ["最新版", "归类没把握"]]
+        let found = scan(FakeMetadata(added: tagged.mapValues { _ in daysAgo(1) }, tagged: tagged))
+        #expect(Set(found.map(\.title)) == ["新名.pdf", "旧名.pdf", "两个都有.pdf"])
+        #expect(found.allSatisfy { $0.kind == .outdated && $0.suggested && $0.cleanup == .trash })
+        func recheck(_ tags: [String]) -> String? {
+            Scan(home: home, workRoot: home.appendingPathComponent("work"), meta: FakeMetadata(tagged: ["新名.pdf": tags]), runner: FakeRunner(), memory: { nil }, isolated: true).recheck(finding("新名.pdf"), now: now)
+        }
+        #expect(recheck(["旧版重复可清理"]) == nil, "扫描后标签改了名，也不算去掉")
+        #expect(recheck(["归类没把握"]) == "扫描后去掉了灰色标签，这次不清")
+        #expect(recheck(["旧版重复可清理", "保留"]) == "扫描后标了「保留」，这次不清")
+    }
+
     /// 真标签走一遍：系统接口写上去，扫描认得，清理移到废纸篓，撤销放回来
     @Test func 真标签从扫描到清理再撤销() throws {
         var url = t.url.appendingPathComponent("home/Downloads/重复.txt")
