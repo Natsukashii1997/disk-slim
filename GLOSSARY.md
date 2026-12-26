@@ -30,7 +30,7 @@
 | 保留（卡片上的按钮） | `Decisions.kept` | 用户说留着：不再问、不再默认勾选，涨了超过 1 GB 重新问。存在 `decisions.json` |
 | 下周再问 | `Decisions.snoozed` | 到下一次周报前不催 |
 | 「保留」标签（访达里打的） | `DownloadsRules.keepTag` | 下载文件夹里打了这个标签的文件不扫 |
-| 灰色标签（访达里打的） | `DownloadsRules.clearTag` | 下载文件夹第一层里打了它的普通文件表示可以清，归「旧版或重复」，默认勾选；多半由数码世界的文件整理打，用户自己打的也算 |
+| 灰色标签（访达里打的） | `DownloadsRules.clearTags` | 名字是「旧版重复可清理」，以前叫「灰色」，两个都认；按名字认，别的灰色标签不算。下载文件夹第一层里打了它的普通文件表示可以清，归「旧版或重复」，默认勾选；多半由数码世界的文件整理打，用户自己打的也算 |
 
 易混：`picked` 在别处还有三个意思，`Store.picked(_ page)` 是「这一页里现在勾着的」，`Alerts.autoCleanPicks` 是「自动清理会清的」，`MemoryPlan.picked` 是内存页的「替你挑好的」。`Page.keep` 这一页除了先不动的，还列着看不见的里要问的项。
 

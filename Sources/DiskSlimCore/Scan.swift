@@ -93,7 +93,7 @@ public struct Scan {
             return "扫描后标了「保留」，这次不清"
         }
         // 灰色标签是用户随手就能去掉的：去掉了就是不想清
-        if f.kind == .outdated, !urls.allSatisfy({ meta.tags($0).contains(DownloadsRules().clearTag) }) {
+        if f.kind == .outdated, !urls.allSatisfy({ !DownloadsRules().clearTags.isDisjoint(with: meta.tags($0)) }) {
             return "扫描后去掉了灰色标签，这次不清"
         }
         // 有人正打开着的旧版本、归档、子任务记录不删；查不到也不删
